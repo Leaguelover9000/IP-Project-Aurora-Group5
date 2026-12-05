@@ -81,6 +81,56 @@ export interface Appointment {
   price: number;
 }
 
+// EMR: a patient in the list from GET /records
+export interface RecordListItem extends Patient {
+  allergies: string | null;
+  last_visit: string | null;
+}
+
+// EMR: the medical profile (null until someone saves it)
+export interface PatientProfile {
+  birth_date: string | null;
+  sex: string | null;
+  blood_type: string | null;
+  address: string | null;
+  emergency_contact_name: string | null;
+  emergency_contact_phone: string | null;
+  allergies: string | null;
+  medical_conditions: string | null;
+  medications: string | null;
+  notes: string | null;
+  updated_at: string;
+}
+
+export interface TreatmentRecord {
+  record_id: number;
+  appointment_id: number | null;
+  dentist_id: number | null;
+  doctor_name: string | null;
+  service_name: string | null;
+  visit_date: string;
+  teeth: string | null;
+  diagnosis: string;
+  treatment: string;
+  notes: string | null;
+  created_at: string;
+}
+
+// EMR: everything on one record page, from GET /records/:patientId
+export interface PatientRecord {
+  patient: Patient;
+  profile: PatientProfile | null;
+  treatments: TreatmentRecord[];
+  appointments: {
+    appointment_id: number;
+    schedule_date: string;
+    start_time: string;
+    status: AppointmentStatus;
+    service_name: string;
+    doctor_name: string;
+  }[];
+}
+
 export interface Message {
   message: string;
 }

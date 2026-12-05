@@ -5,7 +5,7 @@ import bcrypt from 'bcryptjs';
 import { count, sql } from 'drizzle-orm';
 import { config } from '../config.ts';
 import { db, pool } from './index.ts';
-import { dentists, schedules, services, users } from './schema.ts';
+import { appointments, dentists, patientRecords, schedules, services, treatmentRecords, users } from './schema.ts';
 import { toTime } from '../utils.ts';
 
 function ymd(date: Date) {
@@ -40,7 +40,7 @@ async function main() {
   };
 
   await addUser('Clinic Admin', 'admin@clinic.com', 'admin123', '0917-000-0001', 'admin');
-  await addUser('Pedro Dela Cruz', 'patient@example.com', 'patient123', '0917-000-0002', 'patient');
+  const pedroId = await addUser('Pedro Dela Cruz', 'patient@example.com', 'patient123', '0917-000-0002', 'patient');
   await addUser('Lea Mercado', 'lea@example.com', 'patient123', '0917-000-0003', 'patient');
 
   const dentistsData = [
@@ -59,13 +59,13 @@ async function main() {
   }
 
   // ---- sample services ----
-  await db.insert(services).values([
+  const serviceIds = await db.insert(services).values([
     { name: 'Consultation', duration_minutes: 30, price: 500 },
     { name: 'Teeth Cleaning', duration_minutes: 30, price: 800 },
     { name: 'Tooth Extraction', duration_minutes: 30, price: 1000 },
     { name: 'Dental Filling', duration_minutes: 30, price: 1200 },
     { name: 'Braces Adjustment', duration_minutes: 30, price: 1500 },
-  ]);
+  ]).returning({ service_id: services.service_id });
 
   // ---- sample schedule: next 14 days, weekdays, 9-12 and 1-4 (30-minute slots) ----
   const rows: (typeof schedules.$inferInsert)[] = [];
@@ -83,6 +83,40 @@ async function main() {
     }
   }
   await db.insert(schedules).values(rows);
+
+  // ---- sample EMR: Pedro had a cleaning with Dr. Santos a week ago ----
+  const lastWeek = new Date();
+  lastWeek.setDate(lastWeek.getDate() - 7);
+  const [pastSlot] = await db
+    .insert(schedules)
+    .values({ dentist_id: dentistIds[0], schedule_date: ymd(lastWeek), start_time: '10:00:00', end_time: '10:30:00', status: 'Booked' })
+    .returning({ schedule_id: schedules.schedule_id });
+  const [pastAppt] = await db
+    .insert(appointments)
+    .values({ patient_id: pedroId, schedule_id: pastSlot.schedule_id, service_id: serviceIds[1].service_id, status: 'Done' })
+    .returning({ appointment_id: appointments.appointment_id });
+  await db.insert(patientRecords).values({
+    patient_id: pedroId,
+    birth_date: '1995-03-12',
+    sex: 'Male',
+    blood_type: 'O+',
+    address: '12 Osmeña Blvd, Cebu City',
+    emergency_contact_name: 'Rosa Dela Cruz (mother)',
+    emergency_contact_phone: '0917-000-0099',
+    allergies: 'Penicillin',
+    medical_conditions: 'Mild asthma',
+    medications: 'Salbutamol inhaler as needed',
+  });
+  await db.insert(treatmentRecords).values({
+    patient_id: pedroId,
+    appointment_id: pastAppt.appointment_id,
+    dentist_id: dentistIds[0],
+    visit_date: ymd(lastWeek),
+    teeth: '36, 46',
+    diagnosis: 'Plaque and mild gingivitis on the lower molars.',
+    treatment: 'Scaling and polishing. Showed proper flossing.',
+    notes: 'Come back in 6 months for the next cleaning.',
+  });
 
   console.log(`Sample data added (${rows.length} open time slots).`);
   console.log('\nDemo logins:');

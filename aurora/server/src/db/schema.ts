@@ -1,7 +1,7 @@
 // Dental Clinic Appointment System - database structure (PostgreSQL).
 // After changing this file, run:  npm run db:generate   (writes a migration into ./drizzle)
 // and then:                       npm run db:migrate    (applies it to the database)
-import { date, index, integer, numeric, pgEnum, pgTable, time, timestamp, varchar } from 'drizzle-orm/pg-core';
+import { date, index, integer, numeric, pgEnum, pgTable, text, time, timestamp, varchar } from 'drizzle-orm/pg-core';
 
 export const userRole = pgEnum('user_role', ['patient', 'dentist', 'admin']);
 export const slotStatus = pgEnum('slot_status', ['Open', 'Booked']);
@@ -57,6 +57,41 @@ export const appointments = pgTable(
   },
   // Postgres does not index foreign keys on its own; these keep the joins fast.
   (t) => [index('idx_appointments_schedule').on(t.schedule_id), index('idx_appointments_patient').on(t.patient_id)],
+);
+
+// EMR: the patient's medical profile. One row per patient, created the first time it is saved.
+export const patientRecords = pgTable('patient_records', {
+  patient_id: integer().primaryKey().references(() => users.user_id, { onDelete: 'cascade' }),
+  birth_date: date({ mode: 'string' }),
+  sex: varchar({ length: 10 }),
+  blood_type: varchar({ length: 5 }),
+  address: varchar({ length: 255 }),
+  emergency_contact_name: varchar({ length: 100 }),
+  emergency_contact_phone: varchar({ length: 20 }),
+  allergies: text(),
+  medical_conditions: text(),
+  medications: text(),
+  notes: text(),
+  updated_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
+// EMR: what was found and done at each visit, written by the dentist.
+export const treatmentRecords = pgTable(
+  'treatment_records',
+  {
+    record_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    patient_id: integer().notNull().references(() => users.user_id, { onDelete: 'cascade' }),
+    // kept when the appointment or dentist is deleted, so the medical history is not lost
+    appointment_id: integer().references(() => appointments.appointment_id, { onDelete: 'set null' }),
+    dentist_id: integer().references(() => dentists.dentist_id, { onDelete: 'set null' }),
+    visit_date: date({ mode: 'string' }).notNull(),
+    teeth: varchar({ length: 100 }),
+    diagnosis: text().notNull(),
+    treatment: text().notNull(),
+    notes: text(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_treatment_records_patient').on(t.patient_id)],
 );
 
 export type AppointmentStatus = (typeof appointmentStatus.enumValues)[number];

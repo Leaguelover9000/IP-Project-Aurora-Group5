@@ -10,6 +10,7 @@ import serviceRoutes from './routes/services.ts';
 import scheduleRoutes from './routes/schedules.ts';
 import appointmentRoutes from './routes/appointments.ts';
 import patientRoutes from './routes/patients.ts';
+import recordRoutes from './routes/records.ts';
 
 const app = express();
 app.use(cors());
@@ -27,6 +28,7 @@ app.use('/api/services', serviceRoutes);
 app.use('/api/schedules', scheduleRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/patients', patientRoutes);
+app.use('/api/records', recordRoutes);
 
 // unknown /api/... address
 app.use('/api', (req, res) => {

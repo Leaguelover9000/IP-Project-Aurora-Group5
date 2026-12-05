@@ -73,9 +73,9 @@ Slots are generated when you run `npm run db:seed`, so run `npm run db:reset` la
 
 | Role | Pages |
 |------|-------|
-| **Patient** | Register and log in. View dentists and services. Pick a dentist and date, see the open slots, and book. View and cancel own appointments. |
-| **Dentist** | Add available time slots (one at a time, or a range cut into 30/45/60-minute slots). Remove open slots. See own appointments, confirm them and mark them done. |
-| **Admin** | See all appointments (confirm, done, cancel). Book for a patient. Add patients (walk-ins). Add, edit and delete dentists and services. |
+| **Patient** | Register and log in. View dentists and services. Pick a dentist and date, see the open slots, and book. View and cancel own appointments. View own medical record (read-only). |
+| **Dentist** | Add available time slots (one at a time, or a range cut into 30/45/60-minute slots). Remove open slots. See own appointments, confirm them and mark them done. Open the medical records of their patients, update the medical profile and add treatment notes. |
+| **Admin** | See all appointments (confirm, done, cancel). Book for a patient. Add patients (walk-ins). Add, edit and delete dentists and services. Open and update every patient's medical record. |
 
 ## Scheduling logic (the integration)
 
@@ -83,6 +83,20 @@ Slots are generated when you run `npm run db:seed`, so run `npm run db:reset` la
 2. The patient picks a slot and service, and the app sends `POST /api/appointments`.
 3. In one database transaction, the server locks the slot row, checks it is still Open, creates the appointment (status **Pending**) and sets the slot to **Booked**. If two people click at the same moment, only one booking succeeds and the other gets a `409` error.
 4. Cancelling an appointment sets it to **Cancelled** and the slot goes back to **Open**.
+
+## Patient records (EMR)
+
+Every patient has an electronic medical record with two parts:
+
+- **Medical profile** (`patient_records`, one row per patient): birth date, sex, blood type, address, emergency
+  contact, allergies, medical conditions, medications and clinic notes. Allergies are shown in red at the top of the
+  record and in the records list, so the dentist sees them before treating.
+- **Treatment history** (`treatment_records`, one row per visit): visit date, dentist, teeth, diagnosis, treatment
+  done and follow-up notes. A treatment can be linked to the appointment it came from.
+
+Who can see what: the admin sees every record. A dentist sees only patients who have a (not cancelled) appointment
+with them. A patient sees only their own record, read-only, and never sees the clinic notes. Treatment notes stay in
+the record even if the appointment or the dentist is later deleted.
 
 ## API summary
 
@@ -107,6 +121,11 @@ Base URL: `http://localhost:3000/api` (or `/api` on the same site as the pages).
 | PATCH | /appointments/:id/cancel | Patient (own), Admin | Cancel and free the slot |
 | PATCH | /appointments/:id/status | Dentist (own), Admin | Body: `status` = `Confirmed` or `Done` |
 | GET / POST | /patients | Admin | List or add patients |
+| GET | /records | Admin, Dentist | Patients with records (a dentist only sees patients who have appointments with them) |
+| GET | /records/:patientId | Patient (own), Dentist (own patients), Admin | Medical profile, treatment history and the patient's appointments |
+| PUT | /records/:patientId | Dentist (own patients), Admin | Save the whole medical profile: `birth_date`, `sex`, `blood_type`, `address`, `emergency_contact_name`, `emergency_contact_phone`, `allergies`, `medical_conditions`, `medications`, `notes` |
+| POST | /records/:patientId/treatments | Dentist (own patients), Admin | Add a treatment. Body: `visit_date`, `diagnosis`, `treatment`, optional `teeth`, `notes`, `appointment_id` |
+| DELETE | /records/treatments/:id | Dentist (own entries), Admin | Remove a wrong treatment entry |
 
 Status codes: `200/201` success, `400` bad input, `401` not logged in, `403` role not allowed, `404` not found, `409` conflict (slot already booked, overlap, duplicate email).
 
@@ -114,8 +133,8 @@ You can test the API in Postman: first `POST /api/auth/login`, copy the `token`,
 
 ## Database
 
-Tables: `users`, `dentists`, `services`, `schedules`, `appointments` (defined in `server/src/db/schema.ts`).
-The SQL that creates them is in `server/drizzle/0000_init.sql`. To change the structure, edit `schema.ts`,
+Tables: `users`, `dentists`, `services`, `schedules`, `appointments`, `patient_records`, `treatment_records` (defined in `server/src/db/schema.ts`).
+The SQL that creates them is in `server/drizzle/` (one file per migration). To change the structure, edit `schema.ts`,
 run `npm run db:generate` to write a new migration, commit it, and run `npm run db:migrate` everywhere.
 
 ## Troubleshooting

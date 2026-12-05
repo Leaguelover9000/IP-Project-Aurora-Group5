@@ -15,6 +15,13 @@
       "when": 1796317606477,
       "tag": "0001_special_solo",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796496419436,
+      "tag": "0002_emr_patient_records",
+      "breakpoints": true
     }
   ]
 }

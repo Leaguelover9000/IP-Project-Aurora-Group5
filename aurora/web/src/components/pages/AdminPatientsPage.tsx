@@ -74,6 +74,9 @@ function AdminPatients() {
               <td>{p.email}</td>
               <td>{p.phone || '-'}</td>
               <td className="actions">
+                <a className="btn btn-sm" href={`/record?id=${p.user_id}`}>
+                  Record
+                </a>
                 <a className="btn btn-sm" href="/book">
                   Book
                 </a>

@@ -75,6 +75,11 @@ function Appointments() {
                 <Badge status={a.status} />
               </td>
               <td className="actions">
+                {(isAdmin || a.status !== 'Cancelled') && (
+                  <a className="btn btn-sm" href={`/record?id=${a.patient_id}`}>
+                    Record
+                  </a>
+                )}
                 {a.status === 'Pending' && (
                   <button
                     className="btn btn-sm btn-primary"
