@@ -17,8 +17,8 @@ function Book() {
   const isAdmin = user.role === 'admin';
 
   // What the user picked. An empty value means "use the first one in the list".
-  // ?dentist=2 in the address preselects a dentist.
-  const [patientId, setPatientId] = useState('');
+  // ?dentist=2 (and, for the admin, ?patient=5) in the address preselects a dentist (patient).
+  const [patientId, setPatientId] = useState(() => new URLSearchParams(location.search).get('patient') ?? '');
   const [dentistId, setDentistId] = useState(() => new URLSearchParams(location.search).get('dentist') ?? '');
   const [serviceId, setServiceId] = useState('');
   const [date, setDate] = useState<string | null>(null); // null = first date with open slots
@@ -36,22 +36,18 @@ function Book() {
   const dentist = dentistId || String(dentists.data?.[0]?.dentist_id ?? '');
   const service = services.data?.find((s) => String(s.service_id) === serviceId) ?? services.data?.[0];
 
-  // all open slots of this dentist -> the dates that still have open slots
+  // every upcoming slot of this dentist (open and booked) -> drawn on the calendar
   const allSlots = useQuery({
     queryKey: ['schedule', dentist],
-    queryFn: () => api<Slot[]>('GET', `/dentists/${dentist}/schedule`),
+    queryFn: () => api<Slot[]>('GET', `/dentists/${dentist}/schedule?include_booked=1`),
     enabled: !!dentist,
   });
-  const dates = [...new Set((allSlots.data ?? []).map((s) => s.schedule_date))].slice(0, 10);
-  const day = date ?? dates[0] ?? '';
-
-  // the open slots for the chosen dentist and date
-  const daySlots = useQuery({
-    queryKey: ['schedule', dentist, day],
-    queryFn: () => api<Slot[]>('GET', `/dentists/${dentist}/schedule?date=${day}&include_booked=1`),
-    enabled: !!dentist && !!day,
-  });
-  const slot = daySlots.data?.find((s) => s.schedule_id === slotId) ?? null;
+  const byDate = new Map<string, Slot[]>();
+  for (const s of allSlots.data ?? []) byDate.set(s.schedule_date, [...(byDate.get(s.schedule_date) ?? []), s]);
+  const openDates = [...byDate.keys()].filter((d) => byDate.get(d)!.some((s) => s.status === 'Open'));
+  const day = date ?? openDates[0] ?? '';
+  const daySlots = byDate.get(day) ?? [];
+  const slot = daySlots.find((s) => s.schedule_id === slotId) ?? null;
 
   const book = useApiMutation(
     (body: { schedule_id: number; service_id: number; patient_id?: number }) => api<Message>('POST', '/appointments', body),
@@ -73,13 +69,13 @@ function Book() {
     setSlotId(null);
   }
 
-  const loadError = patients.error || dentists.error || services.error || allSlots.error || daySlots.error;
+  const loadError = patients.error || dentists.error || services.error || allSlots.error;
   const canBook = !!slot && !!service && (!isAdmin || !!patient) && !book.isPending;
 
   return (
     <>
       <h1>{isAdmin ? 'Book for a Patient' : 'Book an Appointment'}</h1>
-      <p className="subtitle">Pick a dentist, choose a date, then pick one of the open time slots.</p>
+      <p className="subtitle">Pick a dentist, then a day on the calendar and one of its open times.</p>
       {loadError && <div className="msg err">{loadError.message}</div>}
 
       <div className="card">
@@ -97,7 +93,7 @@ function Book() {
                 ))}
               </select>
               <span className="hint">
-                New patient? <a href="/admin-patients">Add one here</a>.
+                New patient? <a href="/records">Add one here</a>.
               </span>
             </div>
           )}
@@ -125,53 +121,47 @@ function Book() {
       </div>
 
       <div className="card">
-        <h2>2. Choose a date</h2>
-        <div className="field" style={{ maxWidth: 240 }}>
-          <label>Date</label>
-          <input type="date" min={dateStr(0)} value={day} onChange={(e) => pickDate(e.target.value)} />
-        </div>
-        <div className="hint" style={{ marginBottom: 6 }}>
-          Dates with open slots (click one):
-        </div>
-        <div className="chips">
-          {allSlots.isSuccess && dates.length === 0 ? (
-            <span className="hint">This dentist has no open slots right now.</span>
-          ) : (
-            dates.map((d) => (
-              <button key={d} type="button" className={`chip ${d === day ? 'selected' : ''}`} onClick={() => pickDate(d)}>
-                {fmtDate(d)}
-              </button>
-            ))
-          )}
-        </div>
-      </div>
-
-      <div className="card">
-        <h2>3. Choose a time</h2>
-        <div className="slots">
-          {!dentist || !day ? (
-            <span className="hint">Pick a dentist and a date to see the open times.</span>
-          ) : daySlots.isPending ? (
-            <span className="hint">Loading...</span>
-          ) : daySlots.data?.length === 0 ? (
-            <span className="hint">No open slots on this date. Try another date.</span>
-          ) : (
-            daySlots.data?.map((s) => {
-              const taken = s.status === 'Booked';
-              return (
-                <button
-                  key={s.schedule_id}
-                  type="button"
-                  disabled={taken}
-                  title={taken ? 'Already booked' : undefined}
-                  className={`slot ${s.schedule_id === slotId ? 'selected' : ''} ${taken ? 'booked' : ''}`}
-                  onClick={() => setSlotId(s.schedule_id)}
-                >
-                  {fmtRange(s.start_time, s.end_time)}
-                </button>
-              );
-            })
-          )}
+        <h2>2. Choose a date and time</h2>
+        {allSlots.isSuccess && openDates.length === 0 && (
+          <div className="hint" style={{ marginBottom: 14 }}>
+            This dentist has no open slots right now. Try another dentist.
+          </div>
+        )}
+        <div className="cal-layout">
+          <Calendar
+            key={dentist}
+            byDate={byDate}
+            selected={day}
+            firstOpen={openDates[0]}
+            lastDate={[...byDate.keys()].at(-1)}
+            onPick={pickDate}
+          />
+          <div>
+            <div className="cal-day-title">{day ? fmtDate(day) : 'Pick a day'}</div>
+            <div className="slots">
+              {!dentist || allSlots.isPending ? (
+                <span className="hint">Loading...</span>
+              ) : !day ? (
+                <span className="hint">Days with open times are highlighted on the calendar.</span>
+              ) : (
+                daySlots.map((s) => {
+                  const taken = s.status === 'Booked';
+                  return (
+                    <button
+                      key={s.schedule_id}
+                      type="button"
+                      disabled={taken}
+                      title={taken ? 'Already booked' : undefined}
+                      className={`slot ${s.schedule_id === slotId ? 'selected' : ''} ${taken ? 'booked' : ''}`}
+                      onClick={() => setSlotId(s.schedule_id)}
+                    >
+                      {fmtRange(s.start_time, s.end_time)}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
         {slot && (
           <div className="summary">
@@ -197,5 +187,83 @@ function Book() {
         </button>
       </div>
     </>
+  );
+}
+
+// ---------- month calendar ----------
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ymd = (y: number, m: number, d: number) => `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+// Shows one month. Days with open slots can be clicked and show how many are left; fully booked days say "Full".
+function Calendar({
+  byDate,
+  selected,
+  firstOpen,
+  lastDate,
+  onPick,
+}: {
+  byDate: Map<string, Slot[]>;
+  selected: string;
+  firstOpen?: string;
+  lastDate?: string;
+  onPick: (date: string) => void;
+}) {
+  const today = dateStr();
+  const monthOf = (d: string) => ({ y: +d.slice(0, 4), m: +d.slice(5, 7) - 1 });
+  // starts on the month of the selected day (or the first open day), and follows it when it changes
+  const [shown, setShown] = useState<{ y: number; m: number } | null>(null);
+  const { y, m } = shown ?? monthOf(selected || firstOpen || today);
+
+  const first = monthOf(today);
+  const last = monthOf(lastDate && lastDate > today ? lastDate : today);
+  const canPrev = y > first.y || (y === first.y && m > first.m);
+  const canNext = y < last.y || (y === last.y && m < last.m);
+  const move = (step: number) => setShown({ y: m + step < 0 ? y - 1 : m + step > 11 ? y + 1 : y, m: (m + step + 12) % 12 });
+
+  const blanks = new Date(y, m, 1).getDay();
+  const days = new Date(y, m + 1, 0).getDate();
+  const title = new Date(y, m, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+
+  return (
+    <div className="cal">
+      <div className="cal-head">
+        <button type="button" className="btn btn-sm" disabled={!canPrev} onClick={() => move(-1)} aria-label="Previous month">
+          ‹
+        </button>
+        <strong>{title}</strong>
+        <button type="button" className="btn btn-sm" disabled={!canNext} onClick={() => move(1)} aria-label="Next month">
+          ›
+        </button>
+      </div>
+      <div className="cal-grid">
+        {WEEKDAYS.map((w) => (
+          <div key={w} className="cal-weekday">
+            {w}
+          </div>
+        ))}
+        {Array.from({ length: blanks }, (_, i) => (
+          <div key={'b' + i} />
+        ))}
+        {Array.from({ length: days }, (_, i) => {
+          const d = ymd(y, m, i + 1);
+          const slots = byDate.get(d) ?? [];
+          const open = slots.filter((s) => s.status === 'Open').length;
+          const full = slots.length > 0 && open === 0;
+          return (
+            <button
+              key={d}
+              type="button"
+              disabled={open === 0}
+              className={`cal-day ${open ? 'has-open' : ''} ${full ? 'full' : ''} ${d === selected ? 'selected' : ''} ${d === today ? 'today' : ''}`}
+              onClick={() => onPick(d)}
+            >
+              <span>{i + 1}</span>
+              {open > 0 && <small>{open} open</small>}
+              {full && <small>Full</small>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }

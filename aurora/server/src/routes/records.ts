@@ -2,7 +2,7 @@
 // Who can see a record: the admin (everyone), a dentist (only patients who have an appointment with them),
 // a patient (only their own, read-only).
 import { Router, type Request } from 'express';
-import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.ts';
 import { appointments, dentists, patientRecords, schedules, services, treatmentRecords, users } from '../db/schema.ts';
@@ -22,14 +22,6 @@ function clean(value: unknown, label: string, max: number) {
   if (s.length > max) throw httpError(400, `${label} must be at most ${max} characters`);
   return s || null;
 }
-
-// The patient IDs this dentist has (non-cancelled) appointments with.
-const patientsOfDentist = (dentistId: number) =>
-  db
-    .select({ patient_id: appointments.patient_id })
-    .from(appointments)
-    .innerJoin(schedules, eq(schedules.schedule_id, appointments.schedule_id))
-    .where(and(eq(schedules.dentist_id, dentistId), ne(appointments.status, 'Cancelled')));
 
 // Checks that the patient exists and that the logged-in user may open their record. Returns the patient.
 async function openRecord(req: Request, patientId: number) {
@@ -60,9 +52,8 @@ async function openRecord(req: Request, patientId: number) {
   return patient;
 }
 
-// GET /api/records  (admin: all patients, dentist: their patients) -> list for the records page
-router.get('/', auth, role('admin', 'dentist'), async (req, res) => {
-  const user = me(req);
+// GET /api/records  (admin) -> every patient, for the Patient Records page
+router.get('/', auth, role('admin'), async (req, res) => {
   const rows = await db
     .select({
       user_id: users.user_id,
@@ -74,12 +65,7 @@ router.get('/', auth, role('admin', 'dentist'), async (req, res) => {
     })
     .from(users)
     .leftJoin(patientRecords, eq(patientRecords.patient_id, users.user_id))
-    .where(
-      and(
-        eq(users.role, 'patient'),
-        user.role === 'dentist' ? inArray(users.user_id, patientsOfDentist(Number(user.dentist_id))) : undefined,
-      ),
-    )
+    .where(eq(users.role, 'patient'))
     .orderBy(asc(users.name));
   res.json(rows);
 });

@@ -71,12 +71,10 @@ export const MENUS: Record<Role, [string, string][]> = {
   dentist: [
     ['/dentist-schedule', 'My Schedule'],
     ['/dentist-appointments', 'My Appointments'],
-    ['/records', 'Patient Records'],
   ],
   admin: [
     ['/admin-appointments', 'Appointments'],
     ['/book', 'Book for Patient'],
-    ['/admin-patients', 'Patients'],
     ['/records', 'Patient Records'],
     ['/admin-dentists', 'Dentists'],
     ['/admin-services', 'Services'],

@@ -1,21 +1,66 @@
-// EMR: the list of patient records (admin: every patient, dentist: their own patients).
-import { useState } from 'react';
+// EMR: every patient's record, and adding walk-in patients (admin only; dentists open records from their appointments).
+import { useState, type SubmitEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate } from '../../lib/api';
 import type { RecordListItem } from '../../lib/types';
-import { Page, useUser } from '../Page';
+import { Page, useApiMutation } from '../Page';
 import { DataTable } from '../ui';
 
 export default function RecordsPage() {
   return (
-    <Page roles={['admin', 'dentist']}>
+    <Page roles={['admin']}>
+      <AddPatient />
       <Records />
     </Page>
   );
 }
 
+const EMPTY = { name: '', email: '', phone: '', password: '' };
+
+// Creates an account for a walk-in or phone-in patient, so the admin can book for them and keep their record.
+function AddPatient() {
+  const [form, setForm] = useState(EMPTY);
+  const add = useApiMutation((body: typeof form) => api('POST', '/patients', body), {
+    success: 'Patient added.',
+    onSuccess: () => setForm(EMPTY),
+    refresh: [['records'], ['patients']],
+  });
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    add.mutate(form);
+  }
+  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
+
+  return (
+    <div className="card">
+      <h2>Add patient</h2>
+      <form className="row" onSubmit={submit}>
+        <div className="field">
+          <label>Full name</label>
+          <input required value={form.name} onChange={set('name')} />
+        </div>
+        <div className="field">
+          <label>Email</label>
+          <input type="email" required value={form.email} onChange={set('email')} />
+        </div>
+        <div className="field">
+          <label>Phone</label>
+          <input value={form.phone} onChange={set('phone')} />
+        </div>
+        <div className="field">
+          <label>Password</label>
+          <input type="password" minLength={6} required value={form.password} onChange={set('password')} />
+        </div>
+        <button className="btn btn-primary" disabled={add.isPending}>
+          Add patient
+        </button>
+      </form>
+    </div>
+  );
+}
+
 function Records() {
-  const isAdmin = useUser().role === 'admin';
   const [search, setSearch] = useState('');
   const { data = [], isPending, error } = useQuery({
     queryKey: ['records'],
@@ -37,7 +82,7 @@ function Records() {
         head={['Patient', 'Phone', 'Allergies', 'Last visit', '']}
         isPending={isPending}
         error={error}
-        empty={q ? 'No patient matches your search.' : isAdmin ? 'No patients yet.' : 'You have no patients with appointments yet.'}
+        empty={q ? 'No patient matches your search.' : 'No patients yet.'}
         rows={shown.map((p) => (
           <tr key={p.user_id}>
             <td>
@@ -50,6 +95,9 @@ function Records() {
             <td className="actions">
               <a className="btn btn-sm btn-primary" href={`/record?id=${p.user_id}`}>
                 Open record
+              </a>
+              <a className="btn btn-sm" href={`/book?patient=${p.user_id}`}>
+                Book
               </a>
             </td>
           </tr>

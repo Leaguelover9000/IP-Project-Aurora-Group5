@@ -1,5 +1,5 @@
 // EMR: one patient's record - medical profile and treatment history.
-// The admin and dentists open it as /record?id=<patient user_id> and can edit it.
+// The admin (from Patient Records) and dentists (from their appointments) open it as /record?id=<patient user_id> and can edit it.
 // A patient opens /record and sees their own record, read-only.
 import { useState, type SubmitEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -28,6 +28,7 @@ function age(birthDate: string) {
 function RecordView() {
   const user = useUser();
   const isStaff = user.role !== 'patient';
+  const back = user.role === 'admin' ? { href: '/records', label: 'All records' } : { href: '/dentist-appointments', label: 'My appointments' };
   const [patientId] = useState(() => (isStaff ? Number(new URLSearchParams(location.search).get('id')) : user.user_id));
 
   const { data, isPending, error } = useQuery({
@@ -39,7 +40,7 @@ function RecordView() {
   if (!patientId) {
     return (
       <div className="card empty">
-        No patient chosen. <a href="/records">Go to Patient Records</a>
+        No patient chosen. <a href={back.href}>Go to {back.label}</a>
       </div>
     );
   }
@@ -65,8 +66,8 @@ function RecordView() {
           </div>
         </div>
         {isStaff && (
-          <a className="btn btn-sm" href="/records">
-            All records
+          <a className="btn btn-sm" href={back.href}>
+            {back.label}
           </a>
         )}
         {profile?.allergies && (
