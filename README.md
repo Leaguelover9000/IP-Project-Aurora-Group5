@@ -37,7 +37,9 @@ You need **Node.js 22.23 or newer** (Node 24 LTS recommended) and a **PostgreSQL
    ```
 2. Copy `server/.env.example` to `server/.env` and set `DATABASE_URL` to your Postgres database.
    It ships with a placeholder (`postgres://aurora:CHANGE_ME@localhost:5432/aurora`) that you must replace.
-3. Create the tables, then add the sample data:
+3. Add the sample data. The server creates and updates the tables itself when it starts, so the
+   first start after this step also migrates; `npm run db:migrate` is only the way to create them
+   without starting the server (the seed below needs them):
    ```
    npm run db:migrate
    npm run db:seed
@@ -56,7 +58,7 @@ Other commands (run them in `aurora`):
 | `npm start` | Runs Express on port 3000, serving the API and `web/dist` (run `npm run build` first) |
 | `npm run check` | Type-checks the server (`tsc`) and the frontend (`astro check`) |
 | `npm run db:generate` | After editing `server/src/db/schema.ts`, writes a new migration into `server/drizzle` |
-| `npm run db:migrate` | Applies new migrations. Safe to run on every deploy |
+| `npm run db:migrate` | Applies new migrations without starting the server. The server does the same on every start |
 | `npm run db:reset` | Deletes all data and adds the sample data again |
 
 ## Demo accounts
@@ -192,13 +194,15 @@ Tables: `users`, `dentists`, `services`, `schedules`, `appointments`, `patient_r
 `tooth_findings`, `treatment_plans`, `treatment_plan_items`, `notifications`, `inventory_items`,
 `inventory_transactions` (defined in `server/src/db/schema.ts`).
 The SQL that creates them is in `server/drizzle/` (one file per migration). To change the structure, edit `schema.ts`,
-run `npm run db:generate` to write a new migration, commit it, and run `npm run db:migrate` everywhere.
+run `npm run db:generate` to write a new migration and commit it; the server applies it on its next start
+(`npm run db:migrate` does the same thing without starting it).
 
 ## Troubleshooting
 
 - **"DATABASE_URL is not set":** copy `server/.env.example` to `server/.env` and fill in the connection string.
-- **"Could not use the database" / "connect ECONNREFUSED":** Postgres is not running or `DATABASE_URL` is wrong. If it
-  says a table does not exist, run `npm run db:migrate` (and `npm run db:seed` for the demo data).
+- **Postgres is not running, or `DATABASE_URL` is wrong:** the startup log says `Database migrations: failed`
+  or `Database: not reachable`, names the reason, and the server exits without opening the port. Fix the
+  connection string in `server/.env` and start it again. (Run `npm run db:seed` for the demo data.)
 - **"password authentication failed":** the user or password in `DATABASE_URL` is wrong.
 - **Port 3000 already in use:** set `PORT=3001` in `server/.env` (and change the proxy in `web/astro.config.mjs` for `npm run dev`).
 - **Want to start over with fresh sample data:** `npm run db:reset` (this deletes all data).
@@ -225,11 +229,12 @@ The database settings are placeholders for now. Once the server is ready:
    npm ci
    cp server/.env.example server/.env    # then edit: real DATABASE_URL and a random JWT_SECRET
    npm run build
-   npm run db:migrate
-   npm run db:seed                       # only the first time, if you want the demo data
+   npm run db:seed                       # optional demo data, after the service's first start
    ```
-3. Run it as a service: see `deploy/aurora.service` (systemd). With `NODE_ENV=production` the server
+3. Run it as a service: see `deploy/aurora.service` (systemd). The server brings the database schema up
+   to date as it starts, so there is no separate migration step. With `NODE_ENV=production` the server
    refuses to start until `JWT_SECRET` is changed from the default.
 4. Optional: put Nginx or Caddy in front of port 3000 for HTTPS and a domain name.
 
-To update later: `git pull && npm ci && npm run build && npm run db:migrate && sudo systemctl restart aurora`.
+To update later: `git pull && npm ci && npm run build && sudo systemctl restart aurora` (the new version
+migrates the database as it starts).

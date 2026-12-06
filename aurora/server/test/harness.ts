@@ -7,6 +7,10 @@
 //   - the real Express app, imported only once DATABASE_URL points at the throwaway database,
 //     wrapped in a supertest client — so no port is ever bound and no server has to be running.
 //
+// useThrowawayDatabase() gives the same disposable database without migrating it or importing the
+// app: that is for tests that start the real server as a child process, where bringing the schema
+// up to date is the thing under test.
+//
 //   import { useTestApi } from '../harness.ts';
 //   const api = await useTestApi();
 //   const res = await api.request.get('/api/auth/me');
@@ -67,11 +71,24 @@ export interface TestApi {
   query: <T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]) => Promise<QueryResult<T>>;
 }
 
+export interface TestDatabase {
+  /** Name of the throwaway database owned by this test file. */
+  database: string;
+  /** URL for that database, to hand to a process that is spawned rather than imported. */
+  url: string;
+}
+
 /**
- * Creates this file's throwaway database, migrates it, and returns an HTTP client for the app.
- * Registers the teardown hook itself, so call it once at the top level of a test file.
+ * Creates this file's throwaway database — empty, with no tables — and registers the teardown hook
+ * that drops it. Anything that starts the real server as a child process uses this: the point of
+ * such a test is that the process, not the harness, brings the schema up to date.
+ *
+ * Pass beforeDrop when this file holds connections of its own (the app's pool, say), so they are
+ * closed before the database goes away rather than after it.
  */
-export async function useTestApi(): Promise<TestApi> {
+export async function useThrowawayDatabase(
+  options: { beforeDrop?: () => Promise<void> } = {},
+): Promise<TestDatabase> {
   const database = uniqueDatabaseName();
   const admin = new pg.Client({ connectionString: maintenanceUrl().toString() });
   await admin.connect();
@@ -84,14 +101,27 @@ export async function useTestApi(): Promise<TestApi> {
 
   // Whatever happens from here — a migration failure, an import that throws, a failing test — this
   // file's database is dropped when the file finishes.
-  let appPool: pg.Pool | undefined;
   after(async () => {
-    await appPool?.end(); // let the app's connections go, so the drop needs no force
+    await options.beforeDrop?.();
     await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
     await admin.end();
   });
 
-  const databaseUrl = databaseUrlFor(database);
+  return { database, url: databaseUrlFor(database) };
+}
+
+/**
+ * Creates this file's throwaway database, migrates it, and returns an HTTP client for the app.
+ * Registers the teardown hook itself, so call it once at the top level of a test file.
+ */
+export async function useTestApi(): Promise<TestApi> {
+  let appPool: pg.Pool | undefined;
+  const { database, url: databaseUrl } = await useThrowawayDatabase({
+    // Close the app's connections before the database is dropped, so teardown is quiet.
+    beforeDrop: async () => {
+      await appPool?.end();
+    },
+  });
 
   // Settings are read from the environment when the app's modules load, so they must be in place
   // before the first import from ../src. dotenv never overwrites a variable that is already set,

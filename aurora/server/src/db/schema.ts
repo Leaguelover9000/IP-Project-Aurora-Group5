@@ -1,6 +1,6 @@
 // Dental Clinic Appointment System - database structure (PostgreSQL).
 // After changing this file, run:  npm run db:generate   (writes a migration into ./drizzle)
-// and then:                       npm run db:migrate    (applies it to the database)
+// The server applies it on its next start; "npm run db:migrate" applies it without starting it.
 import { boolean, date, index, integer, numeric, pgEnum, pgTable, text, time, timestamp, varchar } from 'drizzle-orm/pg-core';
 
 export const userRole = pgEnum('user_role', ['patient', 'dentist', 'admin', 'receptionist', 'assistant']);
