@@ -15,6 +15,7 @@ import userRoutes from './routes/users.ts';
 import notificationRoutes from './routes/notifications.ts';
 import inventoryRoutes from './routes/inventory.ts';
 import reportRoutes from './routes/reports.ts';
+import healthRoutes from './routes/health.ts';
 
 export const app = express();
 app.use(cors());
@@ -26,6 +27,9 @@ app.use((req, res, next) => {
 });
 
 // ---- API routes ----
+// Health first and without a guard: a platform healthcheck reaches it before anything else, and a
+// database or Integration problem must not hide behind a login.
+app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/dentists', dentistRoutes);
 app.use('/api/services', serviceRoutes);
