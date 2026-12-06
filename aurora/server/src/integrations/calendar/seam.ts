@@ -15,6 +15,8 @@
 //   * an appointment with no external record is a normal state, not an error. No identity means the
 //     provider was never asked, so asking it to remove something would be a lie.
 import { calendarEnabled } from '../../calendar.ts';
+import { config } from '../../config.ts';
+import { baikalCalendarProvider } from './baikal.ts';
 import { googleCalendarProvider } from './google.ts';
 import type { AppointmentCommand, AppointmentFacts, CalendarProvider } from './provider.ts';
 import { recordedIdentity, saveProviderState } from './state.ts';
@@ -147,11 +149,13 @@ export function createCalendarSeam(providers: readonly CalendarProvider[]): Cale
 
 /**
  * The provider set configuration describes, decided once at startup: a provider is in the registry
- * exactly when its Integration is enabled. An empty registry is normal in development.
+ * exactly when its Integration is enabled, so either calendar works on its own and both work
+ * together. An empty registry is normal in development.
  */
 export function configuredProviders(): CalendarProvider[] {
   const providers: CalendarProvider[] = [];
   if (calendarEnabled) providers.push(googleCalendarProvider());
+  if (config.integrations.baikal === 'enabled') providers.push(baikalCalendarProvider());
   return providers;
 }
 

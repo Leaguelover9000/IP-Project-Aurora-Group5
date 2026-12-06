@@ -1,0 +1,286 @@
+// The Baikal (CalDAV) adapter: an appointment command translated into calendar objects on a
+// self-hosted SabreDAV/Baikal server.
+//
+// The protocol, and why each part of it is here:
+//
+//   * create-once. A booking is a `PUT` with `If-None-Match: *`, so the server refuses to make a
+//     second object for the same appointment. A 412 means "it is already there", which is success —
+//     the object keeps the identity it already had, and this run updates its content under the ETag
+//     rather than creating anything.
+//   * identity-guarded writes. Updates and deletes carry the ETag recorded in Provider State as
+//     `If-Match`, so they cannot overwrite or remove a version the adapter never read. A 412 there is
+//     a stale ETag, and the recovery is: re-read the ETag, retry exactly once. A second refusal is a
+//     normal provider failure — thrown, so the seam records `failed` with the reason and the command
+//     stays due.
+//   * a deterministic identity. The UID and the resource name both derive from the appointment id, so
+//     a retry addresses the object it wrote, and the recorded identity is the resource path plus the
+//     ETag (`{"path":"/calendars/aurora/default/aurora-appointment-42.ics","etag":"\"…\""}`) — both
+//     of which fit in provider_states.external_identity with no schema change.
+//   * no reminders and no invitations. The object carries one VEVENT and nothing else; the operator-
+//     facing statement of that limitation is in server/.env.example.
+//
+// Every call is time-boxed by the transport (caldav.ts), and nothing here swallows an error: the
+// reason is what makes a broken provider distinguishable from a disabled one.
+import { config } from '../../config.ts';
+import { CALDAV_TIMEOUT_MS, fetchTransport, type CalDavRequest, type CalDavResponse, type CalDavTransport } from './caldav.ts';
+import { buildEvent } from './ics.ts';
+import type { AppointmentFacts, CalendarProvider } from './provider.ts';
+
+/** The name this Calendar Binding is recorded under in Provider State. */
+export const BAIKAL_PROVIDER = 'baikal';
+
+const CALENDAR_CONTENT_TYPE = 'text/calendar; charset=utf-8';
+const ETAG_PROPERTY_BODY =
+  '<?xml version="1.0" encoding="utf-8"?>' +
+  '<d:propfind xmlns:d="DAV:"><d:prop><d:getetag/></d:prop></d:propfind>';
+
+/** What the adapter needs to update or delete an object later: where it is, and the ETag it has. */
+export interface BaikalIdentity {
+  /** The resource path on the server, including any prefix the server is mounted under. */
+  readonly path: string;
+  /** The ETag the server last reported, quoted as sent, or null when it is not known. */
+  readonly etag: string | null;
+}
+
+/**
+ * The identity as it is stored in provider_states.external_identity. JSON, because both halves have
+ * to survive together and either may contain almost anything; it reads plainly in the admin view.
+ */
+export function encodeIdentity(identity: BaikalIdentity): string {
+  return JSON.stringify({ path: identity.path, etag: identity.etag });
+}
+
+/**
+ * Reads an identity back. A stored string that is not the encoded form is taken as a bare resource
+ * path with no ETag — enough to delete the object, which is the case that matters.
+ */
+export function decodeIdentity(raw: string): BaikalIdentity {
+  const text = raw.trim();
+  if (!text) throw new Error('The Provider State for Baikal holds an empty identity.');
+
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed === 'object' && parsed !== null) {
+      const { path, etag } = parsed as { path?: unknown; etag?: unknown };
+      if (typeof path === 'string' && path !== '') {
+        return { path, etag: typeof etag === 'string' && etag !== '' ? etag : null };
+      }
+    }
+  } catch {
+    // Not the encoded form: fall through to the bare-path reading below.
+  }
+  return { path: text, etag: null };
+}
+
+/** Joins path segments into one absolute path, without doubling or dropping the slashes. */
+function joinPath(...segments: readonly string[]): string {
+  const joined = segments
+    .map((segment) => segment.trim().replace(/^\/+|\/+$/g, ''))
+    .filter((segment) => segment !== '')
+    .join('/');
+  return `/${joined}`;
+}
+
+/**
+ * The resource path of one appointment's calendar object: derived from the appointment id, so the
+ * same appointment always names the same object and a retry cannot create a second one.
+ */
+export function objectPath(calendarPath: string, appointmentId: number): string {
+  return joinPath(calendarPath, `aurora-appointment-${appointmentId}.ics`);
+}
+
+export interface BaikalSettings {
+  /** Address of the CalDAV server, e.g. https://dav.example/dav.php. */
+  readonly url: string;
+  readonly username: string;
+  readonly password: string;
+  /** The calendar collection, as a path on that server, e.g. calendars/aurora/default. */
+  readonly calendarPath: string;
+  /** The zone the appointment's stored date and times are wall-clock values in. */
+  readonly clinicTimezone: string;
+}
+
+export interface BaikalProviderOptions extends Partial<BaikalSettings> {
+  /** Where requests go. Tests inject the in-memory fake; the app leaves this out. */
+  readonly transport?: CalDavTransport;
+  /** How long one call may take. Default: CALDAV_TIMEOUT_MS. */
+  readonly timeoutMs?: number;
+  /** The clock DTSTAMP comes from. Injected in tests so the payload is predictable. */
+  readonly now?: () => Date;
+}
+
+// The process-wide transport override. The app never sets this: it exists so a test can drive the
+// adapter the registry actually built (configuredProviders) without a socket.
+let injectedTransport: CalDavTransport | null = null;
+
+/** Replaces the transport every Baikal adapter uses. Tests only; pass null to restore fetch. */
+export function useCalDavTransport(transport: CalDavTransport | null): void {
+  injectedTransport = transport;
+}
+
+function isSuccess(status: number): boolean {
+  return status >= 200 && status < 300;
+}
+
+/** A status that means "the object is not there", which for a delete is the outcome asked for. */
+function isGone(status: number): boolean {
+  return status === 200 || status === 202 || status === 204 || status === 404 || status === 410;
+}
+
+function decodeXmlText(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+/** An ETag as a header value: quoted, unless the server already quoted it (or marked it weak). */
+function quoteEtag(raw: string): string {
+  return raw.startsWith('"') || raw.startsWith('W/') ? raw : `"${raw}"`;
+}
+
+/** What went wrong, in a form an operator can act on — and never the credential. */
+function refusal(method: string, path: string, response: CalDavResponse): Error {
+  const detail = response.body.replace(/\s+/g, ' ').trim().slice(0, 200);
+  return new Error(`Baikal answered ${response.status} to ${method} ${path}${detail ? `: ${detail}` : ''}`);
+}
+
+export function baikalCalendarProvider(options: BaikalProviderOptions = {}): CalendarProvider {
+  const settings: BaikalSettings = {
+    url: options.url ?? config.baikalUrl,
+    username: options.username ?? config.baikalUsername,
+    password: options.password ?? config.baikalPassword,
+    calendarPath: options.calendarPath ?? config.baikalCalendarPath,
+    clinicTimezone: options.clinicTimezone ?? config.clinicTimezone,
+  };
+  const now = options.now ?? (() => new Date());
+
+  const base = new URL(settings.url);
+  // A server mounted under a prefix (Baikal's own is /dav.php) keeps that prefix in every resource
+  // path, so a recorded identity stays correct however the URL is written in configuration.
+  const prefix = base.pathname.replace(/\/+$/, '');
+  const authorization = `Basic ${Buffer.from(`${settings.username}:${settings.password}`).toString('base64')}`;
+  const authHeaders = { Authorization: authorization };
+
+  function send(request: CalDavRequest): Promise<CalDavResponse> {
+    const transport =
+      options.transport ?? injectedTransport ?? fetchTransport({ timeoutMs: options.timeoutMs ?? CALDAV_TIMEOUT_MS });
+    return transport(request);
+  }
+
+  const urlOf = (path: string) => `${base.origin}${path}`;
+
+  /** The ETag the server currently reports for a resource, or null when the resource is not there. */
+  async function readEtag(path: string): Promise<string | null> {
+    const response = await send({
+      method: 'PROPFIND',
+      url: urlOf(path),
+      headers: { ...authHeaders, Depth: '0', 'Content-Type': 'application/xml; charset=utf-8' },
+      body: ETAG_PROPERTY_BODY,
+    });
+    if (response.status === 404) return null;
+    if (response.status !== 207 && response.status !== 200) throw refusal('PROPFIND', path, response);
+
+    const match = /<[^>]*getetag[^>]*>([^<]*)<\/[^>]*getetag>/i.exec(response.body);
+    const etag = decodeXmlText(match?.[1]?.trim() ?? '');
+    if (!etag) throw new Error(`Baikal did not report an ETag for ${path} (PROPFIND ${response.status}).`);
+    return quoteEtag(etag);
+  }
+
+  /** A `PUT` guarded by an ETag, with one re-read-and-retry when the server calls that ETag stale. */
+  async function putGuarded(url: string, path: string, etag: string, body: string): Promise<CalDavResponse> {
+    const first = await send({
+      method: 'PUT',
+      url,
+      headers: { ...authHeaders, 'Content-Type': CALENDAR_CONTENT_TYPE, 'If-Match': etag },
+      body,
+    });
+    if (first.status !== 412) {
+      if (!isSuccess(first.status)) throw refusal('PUT', path, first);
+      return first;
+    }
+
+    const reread = await readEtag(path);
+    if (reread === null) throw new Error(`Baikal reported ${path} missing while it was being updated.`);
+
+    const retried = await send({
+      method: 'PUT',
+      url,
+      headers: { ...authHeaders, 'Content-Type': CALENDAR_CONTENT_TYPE, 'If-Match': reread },
+      body,
+    });
+    if (retried.status === 412) {
+      throw new Error(`Baikal refused the update of ${path} twice as stale (If-Match ${reread}).`);
+    }
+    if (!isSuccess(retried.status)) throw refusal('PUT', path, retried);
+    return retried;
+  }
+
+  return {
+    name: BAIKAL_PROVIDER,
+
+    async create(appointment: AppointmentFacts): Promise<string> {
+      const path = objectPath(joinPath(prefix, settings.calendarPath), appointment.appointmentId);
+      const url = urlOf(path);
+      const body = buildEvent(appointment, { clinicTimezone: settings.clinicTimezone, now: now() });
+
+      const created = await send({
+        method: 'PUT',
+        url,
+        headers: { ...authHeaders, 'Content-Type': CALENDAR_CONTENT_TYPE, 'If-None-Match': '*' },
+        body,
+      });
+
+      if (isSuccess(created.status)) {
+        const etag = created.etag ?? (await readEtag(path));
+        if (!etag) throw new Error(`Baikal accepted ${path} but reported no ETag for it.`);
+        return encodeIdentity({ path, etag });
+      }
+      if (created.status !== 412) throw refusal('PUT', path, created);
+
+      // 412 on "must not already exist": this appointment already has its object, so this run is a
+      // retry. Keep the one object and bring it up to date under the ETag it already has.
+      const existing = await readEtag(path);
+      if (existing === null) {
+        throw new Error(`Baikal refused ${path} as already existing, then reported it missing.`);
+      }
+      const updated = await putGuarded(url, path, existing, body);
+      const etag = updated.etag ?? (await readEtag(path));
+      if (!etag) throw new Error(`Baikal updated ${path} but reported no ETag for it.`);
+      return encodeIdentity({ path, etag });
+    },
+
+    async remove(identity: string): Promise<void> {
+      const { path, etag } = decodeIdentity(identity);
+      const url = urlOf(path);
+
+      const first = await send({
+        method: 'DELETE',
+        url,
+        headers: { ...authHeaders, ...(etag ? { 'If-Match': etag } : {}) },
+        body: null,
+      });
+      if (isGone(first.status)) return;
+      if (first.status !== 412) throw refusal('DELETE', path, first);
+
+      // The ETag went stale: read the current one and retry exactly once. If the object is gone, the
+      // delete has achieved what it was asked to do.
+      const reread = await readEtag(path);
+      if (reread === null) return;
+
+      const retried = await send({
+        method: 'DELETE',
+        url,
+        headers: { ...authHeaders, 'If-Match': reread },
+        body: null,
+      });
+      if (isGone(retried.status)) return;
+      if (retried.status === 412) {
+        throw new Error(`Baikal refused the delete of ${path} twice as stale (If-Match ${reread}).`);
+      }
+      throw refusal('DELETE', path, retried);
+    },
+  };
+}
