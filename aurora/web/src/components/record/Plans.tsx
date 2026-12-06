@@ -7,12 +7,15 @@ import { api, fmtStamp, peso } from '../../lib/api';
 import type { Service, TreatmentPlan } from '../../lib/types';
 import { useApiMutation, useUser } from '../Page';
 import { Badge } from '../ui';
+import { OPEN_VISIT_FORM_EVENT } from './Visits';
 
 type PlanDecision = 'Approved' | 'Declined';
 
 export default function Plans({ patientId, plans }: { patientId: number; plans: TreatmentPlan[] }) {
   const user = useUser();
   const canCreate = user.role === 'dentist' || user.role === 'admin';
+  // recording a visit is what marks plan procedures done, so only the roles that can write one get the button
+  const canRecordVisit = user.role === 'dentist' || user.role === 'admin';
   const [creating, setCreating] = useState(false);
   const [responding, setResponding] = useState<{ planId: number; decision: PlanDecision } | null>(null);
   const [decisionNote, setDecisionNote] = useState('');
@@ -44,6 +47,12 @@ export default function Plans({ patientId, plans }: { patientId: number; plans: 
 
   const bookHref = user.role === 'patient' ? '/book' : `/book?patient=${patientId}`;
 
+  // No router here. The visit form lives further down this same page, so we ask Visits to open it and
+  // Visits scrolls to it and puts the cursor in the first field (see the listener there).
+  function openVisitForm() {
+    document.dispatchEvent(new CustomEvent(OPEN_VISIT_FORM_EVENT));
+  }
+
   return (
     <div className="card">
       <div className="card-head">
@@ -59,16 +68,28 @@ export default function Plans({ patientId, plans }: { patientId: number; plans: 
       {plans.length === 0 && !creating && <div className="empty">No treatment plans yet.</div>}
       {plans.map((p) => {
         const done = p.items.filter((i) => i.done_at).length;
+        const remaining = p.items.length - done;
+        // a count of nothing (a completed plan, or a plan with no procedures) would only confuse: the
+        // status badge already says it all
+        const showProgress = p.status === 'Approved' && p.items.length > 0;
         const mineToRemove = user.role === 'admin' || (user.role === 'dentist' && p.dentist_id === user.dentist_id);
         return (
           <div key={p.plan_id} className="visit">
             <div className="visit-head">
               <div>
                 <Badge status={p.status} /> <strong>{p.diagnosis}</strong>
-                <div className="hint">
-                  {fmtStamp(p.created_at)}
-                  {p.doctor_name ? ` · ${p.doctor_name}` : ''}
-                  {p.status === 'Approved' && ` · ${done} of ${p.items.length} done`}
+                <div className="plan-actions" style={{ margin: 0 }}>
+                  <span className="hint">
+                    {fmtStamp(p.created_at)}
+                    {p.doctor_name ? ` · ${p.doctor_name}` : ''}
+                    {showProgress && ` · ${done} of ${p.items.length} done`}
+                    {showProgress && remaining > 0 && ' — tick the remaining procedures when you record a visit'}
+                  </span>
+                  {showProgress && remaining > 0 && canRecordVisit && (
+                    <button type="button" className="btn btn-sm btn-primary" onClick={openVisitForm}>
+                      Record a visit
+                    </button>
+                  )}
                 </div>
               </div>
               {mineToRemove && (p.status === 'Proposed' || p.status === 'Declined') && (
@@ -92,6 +113,11 @@ export default function Plans({ patientId, plans }: { patientId: number; plans: 
                     <th></th>
                   </tr>
                 </thead>
+                {/* The rows below only ever show a Done badge. There is deliberately no checkbox or button
+                    to mark a procedure done from the plan: a procedure becomes done only through a visit
+                    record, which is what carries the notes, the materials and the closure of the
+                    appointment. A shortcut here would skip the clinical record. The progress metric above
+                    points at the visit form instead. */}
                 <tbody>
                   {p.items.map((i) => (
                     <tr key={i.item_id}>

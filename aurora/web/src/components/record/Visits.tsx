@@ -1,11 +1,16 @@
 // EMR: visits. The dentist records the consultation (complaint, findings, diagnosis), the procedure done
 // (with the patient's consent, plan procedures done and materials taken from the inventory),
 // and what comes after (observations, aftercare, follow-up date). Older visits can be corrected or removed.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, dateStr, fmtDate, fmtTime } from '../../lib/api';
 import type { InventoryItem, PatientRecord, TreatmentRecord } from '../../lib/types';
 import { useApiMutation, useUser } from '../Page';
+
+// The plan card's progress metric hands over to this form: it lives further down the same page, so the
+// button asks for it through the document instead of a router or lifted state.
+export const OPEN_VISIT_FORM_EVENT = 'aurora:open-visit-form';
+const VISIT_FORM_ID = 'record-visit-form';
 
 // the text parts of a visit, in the order they happen
 const TEXTS = [
@@ -43,6 +48,30 @@ export default function Visits({ patientId, data, startVisit }: { patientId: num
   const [editing, setEditing] = useState<number | null>(null);
   // the form is open straight away when the dentist comes from the queue ("Open chart")
   const [adding, setAdding] = useState(startVisit !== null);
+  const [wantsFocus, setWantsFocus] = useState(false);
+
+  // "Record a visit" on a treatment plan opens this form; a second effect then scrolls to it and focuses it,
+  // because the form does not exist in the DOM at the moment the button is clicked.
+  useEffect(() => {
+    const open = () => {
+      setAdding(true);
+      setWantsFocus(true);
+    };
+    document.addEventListener(OPEN_VISIT_FORM_EVENT, open);
+    return () => document.removeEventListener(OPEN_VISIT_FORM_EVENT, open);
+  }, []);
+
+  useEffect(() => {
+    if (!adding || !wantsFocus) return;
+    const form = document.getElementById(VISIT_FORM_ID);
+    const firstField = form?.querySelector<HTMLElement>('input, select, textarea');
+    // centre the first field, not the whole form: the form is taller than the viewport, so centring it
+    // would drop the dentist halfway down section 2
+    (firstField ?? form)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    firstField?.focus({ preventScroll: true });
+    setWantsFocus(false);
+  }, [adding, wantsFocus]);
+
   const remove = useApiMutation((id: number) => api('DELETE', `/records/treatments/${id}`), {
     success: 'Visit removed.',
     refresh: [['record', patientId], ['records']],
@@ -204,6 +233,7 @@ function VisitForm({
 
   const body = (
     <form
+      id={edit ? undefined : VISIT_FORM_ID}
       onSubmit={(e) => {
         e.preventDefault();
         save.mutate(undefined);
@@ -246,6 +276,9 @@ function VisitForm({
       {!edit && openItems.length > 0 && (
         <div className="field">
           <label>Procedures from the approved plan done today</label>
+          <p className="hint" style={{ margin: '0 0 10px' }}>
+            Saving this visit is what marks a procedure done. Setting an appointment to Done does not.
+          </p>
           {openItems.map((i) => (
             <label key={i.item_id} className="check">
               <input
