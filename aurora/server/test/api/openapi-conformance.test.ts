@@ -3,14 +3,16 @@
 // What is checked, and why each direction exists:
 //
 //   1. the document is an OpenAPI 3.1 description of the /api surface,
-//   2. a mounted route that is not documented (unless its module is on the not-yet-documented list),
-//   3. that the not-yet-documented list still earns its place, so it can only shrink,
-//   4. a documented route that is no longer mounted,
-//   5. the status codes the document promises against the codes the handlers can produce,
-//   6. the rules this API holds every documented response to (no 500, no 405, no framework 400),
-//   7. every operation's authentication scheme and required roles,
-//   8. the two artifacts are served, public, and are the committed document,
-//   9. the two behaviours the document's prose claims: no 405, and a framework-level 400.
+//   2. a mounted route that is not documented,
+//   3. a documented route that is no longer mounted,
+//   4. the status codes the document promises against the codes the handlers can produce,
+//   5. the rules this API holds every documented response to (no 500, no 405, no framework 400),
+//   6. every operation's authentication scheme and required roles,
+//   7. the two artifacts are served, public, and are the committed document,
+//   8. the two behaviours the document's prose claims: no 405, and a framework-level 400.
+//
+// There is no exemption and no partial list: the walk below covers every mounted route, so the suite is
+// the whole contract in both directions rather than a contract plus a promise to finish it later.
 //
 // How the mounted routes are enumerated — this is the mechanism everything above rests on.
 //
@@ -51,7 +53,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import supertest from 'supertest';
 import type { Express } from 'express';
-import { UNDOCUMENTED_MODULES } from '../../src/openapi/undocumented.ts';
 
 // ---- the two committed artifacts ---------------------------------------------------------------
 
@@ -205,21 +206,11 @@ function routeKey(method: string, routePath: string): string {
 const mounted = mountedRoutes(app);
 const mountedKeys = new Set(mounted.map((route) => routeKey(route.method, route.path)));
 
-/**
- * The not-yet-documented module a mounted route belongs to, by longest matching prefix: a route is
- * exempt only because of the module it is in, never because it happens to look like one.
- */
-function gapFor(routePath: string): (typeof UNDOCUMENTED_MODULES)[number] | undefined {
-  return [...UNDOCUMENTED_MODULES]
-    .filter((entry) => routePath === entry.prefix || routePath.startsWith(`${entry.prefix}/`))
-    .sort((a, b) => b.prefix.length - a.prefix.length)[0];
-}
-
 // ---- the independent expectation: the status codes each documented handler can produce -------------
 //
-// Written from the route modules (and the shared middleware), not copied from the document. Only
-// documented operations appear here: for a module on the gap list there is nothing to compare yet,
-// which is exactly the honest limitation the list records.
+// Written from the route modules (and the shared middleware), not copied from the document. It is the
+// independent expectation, and it is checked in both directions: an operation in the document without
+// an entry here fails, and so does an entry here for an operation the document no longer describes.
 //
 // What is deliberately absent from every list below, because it is framework-level and not part of
 // any endpoint's contract:
@@ -327,6 +318,59 @@ const PRODUCIBLE_STATUS_CODES: Record<string, readonly number[]> = {
   'PUT /api/records/treatments/{id}': [200, 400, 401, 403, 404],
   // The same ownership rule as correcting it; a deleted visit needs no other state.
   'DELETE /api/records/treatments/{id}': [200, 401, 403, 404],
+
+  // ---- operational modules (ticket 15) -------------------------------------------------------
+  //
+  // Read off the five route modules the same way: 401 from `auth`, 403 from `role()` or from a handler's
+  // own rule, 404 from `toId()`, a look-up miss or a cascade, 400 only where a value was validated, 409
+  // where the state or a database constraint refuses the change.
+
+  // users
+  // The whole account list; the admin guard is the only refusal.
+  'GET /api/users': [200, 401, 403],
+  // Four field validations (400), the admin guard (403), the unique email (409).
+  'POST /api/users': [201, 400, 401, 403, 409],
+  // A password under six characters or a role outside the four (400), nothing sent at all (400), `toId`
+  // or a missing account (404), and the handler's own refusals — your own role, your own account, or a
+  // dentist's role changed here (409).
+  'PATCH /api/users/{id}': [200, 400, 401, 403, 404, 409],
+
+  // services
+  // The catalogue; any signed-in role reads it, so the only refusal is the token.
+  'GET /api/services': [200, 401],
+  // Name, duration and price validation (400), the admin guard (403).
+  'POST /api/services': [201, 400, 401, 403],
+  // The same validation (400), `toId`/look-up (404).
+  'PUT /api/services/{id}': [200, 400, 401, 403, 404],
+  // `toId`/look-up (404), then the foreign key an appointment or a plan item holds (409).
+  'DELETE /api/services/{id}': [200, 401, 403, 404, 409],
+
+  // inventory
+  // The item list; the role guard is the only refusal.
+  'GET /api/inventory': [200, 401, 403],
+  // The ledger; `item_id` goes through `toId`, so a malformed one is a 404 rather than a 400.
+  'GET /api/inventory/transactions': [200, 401, 403, 404],
+  // The item fields and the starting quantity (400), the role guard (403).
+  'POST /api/inventory': [201, 400, 401, 403],
+  // The item fields (400), `toId`/look-up (404).
+  'PUT /api/inventory/{id}': [200, 400, 401, 403, 404],
+  // The change and its reason (400), the role guard and a dentist's `Used`-only rule (403), `toId` and
+  // `changeStock`'s own look-up (404), and stock that would go below zero (409).
+  'POST /api/inventory/{id}/adjust': [200, 400, 401, 403, 404, 409],
+  // Admin only; `toId`/look-up (404). The ledger cascades, so the delete itself is never refused.
+  'DELETE /api/inventory/{id}': [200, 401, 403, 404],
+
+  // notifications
+  // The caller's own inbox; there is no role rule and no id to get wrong.
+  'GET /api/notifications': [200, 401],
+  // The caller's own rows; nothing to reject.
+  'PATCH /api/notifications/read-all': [200, 401],
+  // `toId` (404); someone else's id matches no row and is still a 200, so it cannot be probed.
+  'PATCH /api/notifications/{id}/read': [200, 401, 404],
+
+  // reports
+  // `from`/`to` are validated (400), the admin guard (403); the aggregates have no other refusal.
+  'GET /api/reports': [200, 400, 401, 403],
 };
 
 /** `GET /api/records/{id}` → `GET /api/records/:param`, the same key the document is read into. */
@@ -353,16 +397,10 @@ test('the document is an OpenAPI 3.1 description of the /api surface', () => {
   }
 });
 
-// ---- 2, 3 and 4. route/document drift, in both directions, and the gap that must shrink ----------
+// ---- 2 and 3. route/document drift, in both directions ------------------------------------------
 
-test('a mounted route is documented, or its module is on the not-yet-documented list', () => {
-  const missing: MountedRoute[] = [];
-
-  for (const route of mounted) {
-    const key = routeKey(route.method, route.path);
-    if (documentOperations.has(key)) continue;
-    if (!gapFor(route.path)) missing.push(route);
-  }
+test('a mounted route is documented', () => {
+  const missing = mounted.filter((route) => !documentOperations.has(routeKey(route.method, route.path)));
 
   const detail = missing
     .map((route) => `${route.method} ${route.path}`)
@@ -372,49 +410,9 @@ test('a mounted route is documented, or its module is on the not-yet-documented 
     missing.length,
     0,
     `The app mounts these routes but openapi/openapi.json does not document them:\n  ${detail}\n` +
-      'Document them, or — if the whole module belongs to ticket 14/15 — add it to src/openapi/undocumented.ts.',
+      'Document them: the document is the contract, so a route the app mounts and the document omits is a ' +
+      'lie of omission, and there is no list to add it to instead.',
   );
-});
-
-test('the not-yet-documented list still earns its place, and cannot widen silently', () => {
-  const prefixes = new Set<string>();
-
-  for (const entry of UNDOCUMENTED_MODULES) {
-    assert.match(entry.prefix, /^\/api\/[a-z]+$/, `${entry.module}: a prefix is a mount under /api, not a pattern`);
-    assert.ok(!prefixes.has(entry.prefix), `${entry.module}: ${entry.prefix} is listed twice`);
-    prefixes.add(entry.prefix);
-
-    assert.ok(
-      fs.existsSync(path.join(serverRoot, entry.source)),
-      `${entry.module}: ${entry.source} does not exist, so the entry points at nothing`,
-    );
-
-    const routesInModule = mounted.filter(
-      (route) => route.path === entry.prefix || route.path.startsWith(`${entry.prefix}/`),
-    );
-    assert.ok(
-      routesInModule.length > 0,
-      `${entry.module}: nothing is mounted under ${entry.prefix}. Delete the entry from src/openapi/undocumented.ts.`,
-    );
-
-    // The count is the tripwire that makes a new route in an undocumented module a decision rather
-    // than a silent widening: document the route, then either lower the count or delete the entry.
-    assert.equal(
-      routesInModule.length,
-      entry.routes,
-      `${entry.module}: ${entry.prefix} mounts ${routesInModule.length} routes now, but the not-yet-documented ` +
-        `list says ${entry.routes}. Document the new or removed route, then update the count (or delete the entry).`,
-    );
-
-    const stillUndocumented = routesInModule.filter(
-      (route) => !documentOperations.has(routeKey(route.method, route.path)),
-    );
-    assert.ok(
-      stillUndocumented.length > 0,
-      `${entry.module}: every route under ${entry.prefix} is documented now, so the entry is stale. ` +
-        'Delete it from src/openapi/undocumented.ts — a module cannot stay exempt once it has been documented.',
-    );
-  }
 });
 
 test('a documented operation is still mounted', () => {
@@ -453,7 +451,7 @@ test('a parameterised path is compared by its shape, not by its spelling', () =>
   assert.equal(mountedKeys.has(routeKey('GET', '/api/appointment/{id}/providers')), false);
 });
 
-// ---- 5 and 6. status codes: the document against the handlers, and the rules it holds -------------
+// ---- 4 and 5. status codes: the document against the handlers, and the rules it holds -------------
 
 test('documented status codes are the codes each handler can produce', () => {
   for (const [key, operation] of documentOperations) {
@@ -506,15 +504,18 @@ test('the document obeys its own status-code rules', () => {
     }
 
     // A documented 400 means "the handler validated your input", never "your JSON was malformed".
-    // That is only true if the operation declares the input it validates: a request body, or query
-    // parameters (the filtering GETs validate those and have no body at all). An operation with
-    // neither has nothing to reject, so its 400 could only be the framework's parse failure.
+    // That is only true if the operation declares the input it validates: a request body, or — for the
+    // GETs that have no body — the query parameters it checks. A path parameter does not qualify: an id
+    // is a look-up, and `toId()` answers 404 rather than 400. An operation declaring neither has nothing
+    // a handler could have rejected, so its 400 could only be the framework's parse failure wearing an
+    // endpoint's name.
     if (codes.includes('400')) {
+      const queryParameters = (operation.parameters ?? []).filter((parameter) => parameter.in === 'query');
       assert.ok(
-        operation.requestBody || (operation.parameters ?? []).length > 0,
-        `${key} documents a 400 but declares no request body and no parameters. A malformed JSON body ` +
-          'is a framework-level 400 (info.description) and is documented nowhere; a handler-level 400 ' +
-          'needs an input it validates.',
+        operation.requestBody || queryParameters.length > 0,
+        `${key} documents a 400 but declares no input a handler validates: no request body and no query ` +
+          'parameter. A malformed JSON body is a framework-level 400 (info.description) and is documented ' +
+          'nowhere; a handler-level 400 needs a body it reads or a query it checks.',
       );
     }
 
@@ -545,7 +546,7 @@ test('the document obeys its own status-code rules', () => {
   assert.deepEqual(errorSchema.required, ['error'], 'Error must require its one field');
 });
 
-// ---- 7. authentication and roles, stated per operation ------------------------------------------
+// ---- 6. authentication and roles, stated per operation ------------------------------------------
 
 test('every operation states its authentication scheme and its required roles', () => {
   const scheme = document.components?.securitySchemes?.bearerAuth;
@@ -580,7 +581,7 @@ test('every operation states its authentication scheme and its required roles', 
   // states them, in the same vocabulary the middleware uses.
 });
 
-// ---- 8. the artifacts are served, public, and are the committed document -------------------------
+// ---- 7. the artifacts are served, public, and are the committed document -------------------------
 
 test('the document and the reference page are served without a token, while guarded routes answer 401', async () => {
   const servedDocument = await request.get('/api/openapi.json');
@@ -599,8 +600,8 @@ test('the document and the reference page are served without a token, while guar
   assert.match(reference.text, /\/api\/openapi\.json/, 'the page must read the document it is describing');
   assert.doesNotMatch(reference.text, /https?:\/\//, 'the reference page must not depend on an external host');
 
-  // The publicness above is a property of the two artifacts, not of the API: a documented guarded
-  // route and an undocumented (gap-listed) guarded route both refuse an anonymous request.
+  // The publicness above is a property of the two artifacts, not of the API: a guarded operation
+  // refuses an anonymous request just the same, whether or not it is one this file names.
   const guardedDocumented = await request.get('/api/auth/me');
   assert.equal(guardedDocumented.status, 401);
   assert.equal(guardedDocumented.body.error, 'Please log in first');
@@ -610,7 +611,7 @@ test('the document and the reference page are served without a token, while guar
   assert.equal(guarded.body.error, 'Please log in first');
 });
 
-// ---- 9. the two behaviours the document's prose claims ------------------------------------------
+// ---- 8. the two behaviours the document's prose claims ------------------------------------------
 
 test('a path with an unimplemented method is the catch-all 404, never 405', async () => {
   const response = await request.delete('/api/auth/me'); // mounted path, method nobody declared
@@ -627,4 +628,25 @@ test('a malformed JSON body is a framework-level 400, not an endpoint contract',
     .send('{"not": json');
   assert.equal(response.status, 400);
   assert.deepEqual(response.body, { error: 'Invalid JSON' });
+
+  // `POST /api/services` documents a 400 of its own — the handler's field validation — so the status
+  // alone no longer tells the two apart and the body does: a handler 400 names the field it refused,
+  // while `{"error":"Invalid JSON"}` is the parser's and is no operation's promise. This is the one
+  // assertion that keeps that distinction from decaying into "some 400".
+  const services = documentOperations.get(routeKey('POST', '/api/services'));
+  assert.ok(
+    services?.responses['400'],
+    'POST /api/services must document its own 400, or this test stops distinguishing the two 400s',
+  );
+  for (const [key, operation] of documentOperations) {
+    for (const [code, responseObject] of Object.entries(operation.responses)) {
+      const documentedBody = responseObject.content?.['application/json']?.example;
+      assert.notDeepEqual(
+        documentedBody,
+        { error: 'Invalid JSON' },
+        `${key} ${code} documents the body parser's 400 as its own: a malformed body is framework-level ` +
+          'and is documented nowhere, so no operation may claim that example.',
+      );
+    }
+  }
 });
