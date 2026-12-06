@@ -71,6 +71,15 @@ export interface TestApi {
   query: <T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]) => Promise<QueryResult<T>>;
 }
 
+export interface TestApiOptions {
+  /**
+   * Extra settings, applied after the blanks below. A test that needs an Integration enabled passes
+   * its complete block here, and gets the app built with it on. Safe because the test runner gives
+   * each file its own process, so one file's settings cannot leak into another's.
+   */
+  readonly env?: Record<string, string>;
+}
+
 export interface TestDatabase {
   /** Name of the throwaway database owned by this test file. */
   database: string;
@@ -134,7 +143,7 @@ async function waitForNoSessions(admin: pg.Client, database: string, timeoutMs =
  * Creates this file's throwaway database, migrates it, and returns an HTTP client for the app.
  * Registers the teardown hook itself, so call it once at the top level of a test file.
  */
-export async function useTestApi(): Promise<TestApi> {
+export async function useTestApi(options: TestApiOptions = {}): Promise<TestApi> {
   let appPool: pg.Pool | undefined;
   const { database, url: databaseUrl } = await useThrowawayDatabase({
     // Close the app's connections before the database is dropped, so teardown is quiet.
@@ -155,10 +164,16 @@ export async function useTestApi(): Promise<TestApi> {
   // EMAIL_FROM is never the switch, the Integration's state is.
   process.env.GOOGLE_CALENDAR_ID = '';
   process.env.GOOGLE_CREDENTIALS_FILE = '';
+  process.env.BAIKAL_URL = '';
+  process.env.BAIKAL_USERNAME = '';
+  process.env.BAIKAL_PASSWORD = '';
+  process.env.BAIKAL_CALENDAR_PATH = '';
   process.env.RESEND_API_KEY = '';
   process.env.EMAIL_FROM = '';
   // A fixed public origin, so a link in an emailed body is assertable rather than relative.
   process.env.PUBLIC_ORIGIN = 'https://aurora.test';
+  // Whatever this file needs switched on, now that everything optional is off by default.
+  Object.assign(process.env, options.env ?? {});
 
   const migrationPool = new pg.Pool({ connectionString: databaseUrl });
   try {

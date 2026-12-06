@@ -10,7 +10,7 @@ import { and, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { config } from './config.ts';
 import { db } from './db/index.ts';
-import { appointments, dentists, notifications, schedules, users, type Role } from './db/schema.ts';
+import { appointments, dentists, notifications, schedules, services, users, type Role } from './db/schema.ts';
 import { isEmailable } from './integrations/email/allowlist.ts';
 import type { EmailFacts } from './integrations/email/bodies.ts';
 import { email } from './integrations/email/seam.ts';
@@ -87,8 +87,38 @@ export async function dentistUserId(dentistId: number) {
 
 const doctor = alias(users, 'du');
 
-// Reminds patients of appointments starting inside the configured lookahead window (once per
-// appointment). localtimestamp is the clinic time zone, because the session is set from it.
+/**
+ * Claims one due appointment for delivery. This is the whole of the once-only guarantee: the claim is
+ * one statement whose WHERE clause says "not reminded yet", so concurrent processes cannot both win
+ * it. The loser waits on the row lock, then re-reads the row (READ COMMITTED) and finds the claim
+ * already taken, so it is told to deliver nothing. True means this caller is the one that delivers.
+ *
+ * The eligibility that can change between the select and the claim (a cancellation) is restated here,
+ * so the claim — not the earlier read — decides whether a reminder is still owed.
+ */
+export async function claimReminder(appointmentId: number): Promise<boolean> {
+  const claimed = await db
+    .update(appointments)
+    .set({ reminder_sent_at: sql`now()` })
+    .where(
+      and(
+        eq(appointments.appointment_id, appointmentId),
+        isNull(appointments.reminder_sent_at),
+        inArray(appointments.status, ['Pending', 'Confirmed']),
+      ),
+    )
+    .returning({ appointment_id: appointments.appointment_id });
+  return claimed.length === 1;
+}
+
+// Reminds patients of appointments starting inside the configured lookahead window, once per
+// appointment. localtimestamp is the clinic time zone, because the session is set from it.
+//
+// The row is claimed *before* anything is sent, so a restart, a second process or a run overlapping
+// its predecessor cannot deliver a second reminder: a duplicate is now something the patient sees,
+// while a claim taken and then lost is not. That is the trade this path makes deliberately — if the
+// claim succeeds and delivery fails, the failed Delivery row is the record, the patient keeps the
+// in-app notification, and the next run does not try again (user story 28: exactly once).
 export async function sendReminders() {
   const due = await db
     .select({
@@ -97,11 +127,13 @@ export async function sendReminders() {
       schedule_date: schedules.schedule_date,
       start_time: schedules.start_time,
       doctor_name: doctor.name,
+      service_name: services.name,
     })
     .from(appointments)
     .innerJoin(schedules, eq(schedules.schedule_id, appointments.schedule_id))
     .innerJoin(dentists, eq(dentists.dentist_id, schedules.dentist_id))
     .innerJoin(doctor, eq(doctor.user_id, dentists.user_id))
+    .innerJoin(services, eq(services.service_id, appointments.service_id))
     .where(
       and(
         inArray(appointments.status, ['Pending', 'Confirmed']),
@@ -110,18 +142,36 @@ export async function sendReminders() {
         lte(sql`${schedules.schedule_date} + ${schedules.start_time}`, sql`localtimestamp + make_interval(hours => ${config.reminderLookaheadHours})`),
       ),
     );
+
   for (const a of due) {
-    const time = toClock(a.start_time);
-    await notify(
-      a.patient_id,
-      `Reminder: your appointment with ${a.doctor_name} is on ${a.schedule_date} at ${time}. Please confirm you will come.`,
-      '/my-appointments',
-      // No email facts yet: the reminder is emailed once the due row is claimed atomically, so a
-      // duplicate cannot become something the patient sees. 'reminder' is already on the allowlist,
-      // so attaching them is the only change that path needs.
-      { kind: 'reminder' },
-    );
-    await db.update(appointments).set({ reminder_sent_at: sql`now()` }).where(eq(appointments.appointment_id, a.appointment_id));
+    // Another run may have claimed this row between the select and here. Losing the claim is the
+    // normal, expected outcome of that race, not an error: skip the row and let the winner deliver.
+    if (!(await claimReminder(a.appointment_id))) continue;
+
+    // One fact set for both channels: the in-app wording is rendered from these facts and so is the
+    // email body, so the two cannot describe different appointments.
+    const facts: EmailFacts = {
+      appointmentId: a.appointment_id,
+      doctorName: a.doctor_name,
+      serviceName: a.service_name,
+      date: a.schedule_date,
+      startTime: a.start_time,
+    };
+    const time = toClock(facts.startTime);
+    try {
+      await notify(
+        a.patient_id,
+        `Reminder: your appointment with ${facts.doctorName} is on ${facts.date} at ${time}. Please confirm you will come.`,
+        '/my-appointments',
+        // The in-app reminder and the email are the same event from the same facts; 'reminder' is on
+        // the allowlist, so the chokepoint decides that both channels happen.
+        { kind: 'reminder', email: facts },
+      );
+    } catch (err) {
+      // One row's failure must not strand the rows behind it. The claim stands: nothing is retried
+      // into a duplicate.
+      console.error(`Reminder for appointment ${a.appointment_id} could not be raised:`, err);
+    }
   }
 }
 
