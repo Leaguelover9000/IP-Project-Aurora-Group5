@@ -8,6 +8,7 @@
     "dev": "node --watch src/index.ts",
     "start": "node src/index.ts",
     "check": "tsc",
+    "test": "node --test \"test/**/*.test.ts\"",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node src/db/migrate.ts",
     "db:seed": "node src/db/seed.ts",
@@ -30,7 +31,9 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
     "drizzle-kit": "^0.31.11",
+    "supertest": "^7.3.2",
     "typescript": "^6.0.3"
   }
 }
