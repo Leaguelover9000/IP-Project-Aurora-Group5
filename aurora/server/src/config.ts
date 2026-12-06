@@ -10,6 +10,9 @@
 //     because a half-wired Integration that believes it is on is the failure this refuses,
 //   * in production a calendar with no provider configured is a startup error, because a clinic
 //     that runs blind is worse than one that refuses to start,
+//   * a calendar credential must not travel unencrypted: a plaintext http:// URL is refused unless
+//     it points at the same machine (localhost, 127.0.0.1, ::1), where there is no network to expose
+//     it to — that exception is what lets a local end-to-end stack run a CalDAV server,
 //   * the clinic timezone is configuration, validated, and is the one source the database session
 //     (db/index.ts), the reminder window (notify.ts) and the calendar payloads (calendar.ts) read,
 //   * a malformed value is refused rather than quietly resolved to something else — Node resolves
@@ -119,6 +122,41 @@ function integrationState(env: Env, name: IntegrationName): IntegrationState {
   );
 }
 
+/** Hosts where a plaintext URL exposes the credential to nobody: the same machine, and only it. */
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+
+/**
+ * The credential rule: a CalDAV URL is https, or it is plaintext to the same machine. Anything else
+ * would put the calendar password on the wire in the clear, which the spec makes a startup error
+ * rather than a warning at request time.
+ */
+function checkCalendarUrl(variable: string, raw: string): void {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(
+      `${variable} is not a URL: "${raw}". Give the address of the CalDAV server, ` +
+        'for example https://dav.example/dav.php.',
+    );
+  }
+
+  if (url.protocol === 'https:') return;
+  if (url.protocol !== 'http:') {
+    throw new ConfigError(`${variable} must be an http or https URL, but its scheme is "${url.protocol}".`);
+  }
+
+  // URL.hostname keeps IPv6 addresses in brackets, e.g. "[::1]".
+  const host = url.hostname.replace(/^\[(.+)\]$/, '$1').toLowerCase();
+  if (LOOPBACK_HOSTS.has(host)) return;
+
+  throw new ConfigError(
+    `${variable} is plaintext http://${url.host}: the calendar credential must not travel unencrypted. ` +
+      'Use an https:// URL. Plain http:// is accepted only for a loopback host (localhost, 127.0.0.1, ::1), ' +
+      'where there is no network between the process and the server.',
+  );
+}
+
 // Node happily accepts a typo'd timezone and silently uses the host zone, so the only way to know
 // whether a zone is real is to ask the formatter to use it.
 export function isValidTimeZone(timeZone: string): boolean {
@@ -167,6 +205,9 @@ export function loadConfig(env: Env): Config {
         `(${CONFIG_GROUPS.baikal.join(', ')}). A production clinic cannot start without a calendar.`,
     );
   }
+
+  // A calendar credential over plaintext is a configuration error, not a warning at request time.
+  if (integrations.baikal === 'enabled') checkCalendarUrl('BAIKAL_URL', value(env, 'BAIKAL_URL'));
 
   const clinicTimezone = isBlank(env, 'CLINIC_TIMEZONE') ? DEFAULT_CLINIC_TIMEZONE : value(env, 'CLINIC_TIMEZONE');
   if (!isValidTimeZone(clinicTimezone)) {

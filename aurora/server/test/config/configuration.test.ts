@@ -167,6 +167,41 @@ test('production starts with either calendar provider on its own', () => {
   assert.equal(baikal.integrations.baikal, 'enabled');
 });
 
+test('a plaintext calendar URL is refused, because the credential would travel unencrypted', () => {
+  const error = refusal({ ...DEVELOPMENT, ...BAIKAL, BAIKAL_URL: 'http://calendar.clinic.example' });
+
+  assert.match(error.message, /BAIKAL_URL/);
+  assert.match(error.message, /https/i);
+  assert.match(error.message, /plaintext|unencrypted/i);
+
+  // A URL that is not a URL at all is refused too, naming the variable.
+  const notAUrl = refusal({ ...DEVELOPMENT, ...BAIKAL, BAIKAL_URL: 'calendar.clinic.example' });
+  assert.match(notAUrl.message, /BAIKAL_URL/);
+});
+
+test('plaintext is accepted for a loopback host, and https is accepted for any host', () => {
+  // The end-to-end stack runs a CalDAV server on the same machine, where plaintext is not network
+  // exposure: localhost, 127.0.0.1 and ::1 are the three the rule allows.
+  for (const url of ['http://localhost:5232', 'http://127.0.0.1:5232/dav.php', 'http://[::1]:5232']) {
+    const config = loadConfig({ ...DEVELOPMENT, ...BAIKAL, BAIKAL_URL: url });
+    assert.equal(config.integrations.baikal, 'enabled', `${url} should be accepted`);
+    assert.equal(config.baikalUrl, url);
+  }
+
+  const https = loadConfig({ ...DEVELOPMENT, ...BAIKAL, BAIKAL_URL: 'https://dav.ranio.xyz/dav.php' });
+  assert.equal(https.integrations.baikal, 'enabled');
+  assert.equal(https.baikalUrl, 'https://dav.ranio.xyz/dav.php');
+});
+
+test('a plaintext URL is refused in production too, and only when the block is enabled', () => {
+  const error = refusal({ ...PRODUCTION, ...BAIKAL, BAIKAL_URL: 'http://calendar.clinic.example' });
+  assert.match(error.message, /BAIKAL_URL/);
+
+  // A disabled block is not validated: there is no URL to be wrong about.
+  const disabled = loadConfig({ ...DEVELOPMENT, BAIKAL_URL: '' });
+  assert.equal(disabled.integrations.baikal, 'disabled');
+});
+
 test('a malformed clinic timezone is refused rather than resolved to the host zone', () => {
   const error = refusal({ ...DEVELOPMENT, CLINIC_TIMEZONE: 'Mars/Olympus_Mons' });
 
