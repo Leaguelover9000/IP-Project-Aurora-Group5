@@ -4,7 +4,7 @@
     "title": "Aurora API",
     "version": "2.0.0",
     "summary": "The dental clinic's HTTP API, described by hand and kept true by a conformance test.",
-    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\".\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nThe ten wide route modules are not described here yet: appointments, records, patients, dentists, schedules, users, services, inventory, notifications and reports. The list lives in `src/openapi/undocumented.ts`, one entry per module with its mount prefix and route count, and the conformance test reads it. The test enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below. A mounted route outside that list must be documented, and a documented route must still be mounted — the test fails in both directions, and also fails when an entry no longer earns its place. Tickets 14 and 15 empty that list; this section then goes away with it.",
+    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\" — and it declares that input: a request body, or, for a filtering `GET`, the query parameters it checks.\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nThe clinical half of the API is described here: appointments with the visit flow and the per-provider calendar records, records with the odontogram, treatment plans and visits, patients, dentists and the availability schedules the booking form reads.\n\nThe five operational modules are not described here yet: users, services, inventory, notifications and reports. The list lives in `src/openapi/undocumented.ts`, one entry per module with its mount prefix and route count, and the conformance test reads it. The test enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below — a parameter is `{name}` in a path template and `:name` in the mounted router, and the test compares the two as the same route. A mounted route outside that list must be documented, and a documented route must still be mounted — the test fails in both directions, and also fails when an entry no longer earns its place. Ticket 15 empties that list; this section then goes away with it.",
     "license": {
       "name": "ISC"
     }
@@ -27,6 +27,26 @@
     {
       "name": "auth",
       "description": "Registration, login, and the signed-in user's own details."
+    },
+    {
+      "name": "patients",
+      "description": "The patient accounts an appointment can be booked for."
+    },
+    {
+      "name": "dentists",
+      "description": "The dentists, their profiles, and the slots each one offers."
+    },
+    {
+      "name": "schedules",
+      "description": "A dentist's availability: the slots the booking form reads."
+    },
+    {
+      "name": "appointments",
+      "description": "Booking, confirming, cancelling and the visit flow, plus what each calendar recorded."
+    },
+    {
+      "name": "records",
+      "description": "The electronic record: profile and history, the odontogram, treatment plans and visits."
     }
   ],
   "paths": {
@@ -370,6 +390,2282 @@
           }
         }
       }
+    },
+    "/api/patients": {
+      "get": {
+        "operationId": "listPatients",
+        "tags": [
+          "patients"
+        ],
+        "summary": "The patients an account can be booked for",
+        "description": "Every account whose role is `patient` and that is still active, by name — what the booking form searches when a walk-in arrives. A switched-off account is omitted, because a patient an admin disabled cannot be given an appointment. Receptionist and admin only: a dentist reaches their own patients through the record endpoints rather than through this list.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "receptionist"
+        ],
+        "responses": {
+          "200": {
+            "description": "The active patients, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PatientSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createPatient",
+        "tags": [
+          "patients"
+        ],
+        "summary": "Register a walk-in patient",
+        "description": "Creates a `patient` account at the front desk, for someone who is not registering themselves. The password is chosen here and handed to the patient, who can change their name and phone afterwards but not their email. The role is always `patient`; staff accounts are made through `POST /api/users`. Registering an address that already has an account is a `409`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "receptionist"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatientRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The patient account was created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientAccount"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank, the email is not an email address, or the password is shorter than six characters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That email address is already registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dentists": {
+      "get": {
+        "operationId": "listDentists",
+        "tags": [
+          "dentists"
+        ],
+        "summary": "Every dentist and their specialization",
+        "description": "Each dentist profile joined with the login account, by name. Any signed-in role may read it: the booking form needs the list before a patient has chosen anything, and the front desk needs it to book on a patient's behalf.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "The dentists, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Dentist"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createDentist",
+        "tags": [
+          "dentists"
+        ],
+        "summary": "Add a dentist",
+        "description": "Creates the login account and the dentist profile in one transaction, always with the `dentist` role — the two must never exist apart. A password is required, because the dentist signs in with it. `specialization` defaults to `General Dentistry`. A duplicate email is a `409`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DentistCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The account and the dentist profile were created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DentistCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank, the email is not an email address, or the password is shorter than six characters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That email address is already registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dentists/{id}": {
+      "put": {
+        "operationId": "updateDentist",
+        "tags": [
+          "dentists"
+        ],
+        "summary": "Update a dentist's account and specialization",
+        "description": "Replaces the name, email and phone on the account and the specialization on the profile. `password` is optional here: omitted, the dentist keeps the current one; sent, it must be at least six characters. Moving the email onto another account's address is a `409`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `dentist_id` to update.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DentistUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The details were saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank, the email is not an email address, or a new password is shorter than six characters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no dentist has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That email address is already registered to another account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDentist",
+        "tags": [
+          "dentists"
+        ],
+        "summary": "Remove a dentist",
+        "description": "Refuses with `409` while the dentist still has `Pending` or `Confirmed` appointments — cancel them first. Before the row is deleted, every calendar is told to drop that dentist's appointments, while the Provider State rows that make the events findable still exist; afterwards the cascade removes the dentist's slots and appointments, and the clinical history keeps its visits with the dentist reference cleared.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `dentist_id` to delete.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The dentist was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no dentist has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The dentist still has pending or confirmed appointments.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/dentists/{id}/schedule": {
+      "get": {
+        "operationId": "getDentistSchedule",
+        "tags": [
+          "dentists"
+        ],
+        "summary": "A dentist's offered slots",
+        "description": "The slots the booking form can offer for one dentist: still `Open` and still in the future by the clinic's clock, in date and time order. `date` narrows it to one day, which is what a day view asks for. `include_booked=1` widens it to every future slot regardless of status — the dentist's own day view wants to see what is taken as well as what is free. Any signed-in role may read it.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `dentist_id` whose slots to read.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "description": "Only slots on this day, as `YYYY-MM-DD`. A date that does not exist is a `400`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "include_booked",
+            "in": "query",
+            "required": false,
+            "description": "Send `1` to include booked slots, not only open ones.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The matching slots, each with its dentist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DentistSlot"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`date` is present but is not a real date in `YYYY-MM-DD` form.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no dentist has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/me": {
+      "get": {
+        "operationId": "listMySlots",
+        "tags": [
+          "schedules"
+        ],
+        "summary": "My upcoming slots",
+        "description": "The calling dentist's own slots from today onwards, with the appointment and patient attached when the slot is booked. `dentist` only, and the `dentist_id` inside the token decides whose slots come back — there is no id to pass, and no way to read another dentist's day.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist"
+        ],
+        "responses": {
+          "200": {
+            "description": "The dentist's own slots from today onwards.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MySlot"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules": {
+      "post": {
+        "operationId": "createSlots",
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Add one slot, or a range cut into slots",
+        "description": "Adds availability. A dentist always adds their own slots and cannot name another dentist; an admin must send `dentist_id`. With `slot_minutes`, the range is cut into slots of exactly that length — at least ten minutes, dividing the range evenly, at most 48 slots; without it, the range is one slot. Times are clinic-local, and the slot must still be in the future. A range that overlaps a slot the dentist already has that day is a `409`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduleRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The slot, or the slots the range was cut into.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduleCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value the slot cannot be built from: no dentist (admin), a date that is not a real `YYYY-MM-DD`, a time that is not `HH:MM`, an end not later than the start, a start in the past, a slot length under ten minutes or one that does not divide the range, or more than 48 slots at once.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`dentist_id` is not a whole number, or no dentist has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "These times overlap a slot the dentist already has on that date.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/schedules/{id}": {
+      "delete": {
+        "operationId": "deleteSlot",
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Remove an open slot",
+        "description": "Only an `Open` slot can be removed; a booked one is a `409`, and the way out is to cancel the appointment, which frees the slot again. A dentist may remove only their own slots — that is ownership rather than role, so it is the handler that answers `403`; an admin may remove any slot.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `schedule_id` to remove.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The slot was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no slot has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The slot is booked; cancel its appointment first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments": {
+      "get": {
+        "operationId": "listAppointments",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "The clinic's appointments, filtered",
+        "description": "The staff view, newest date and time first. A dentist sees only their own appointments; admin, receptionist and assistant see the whole clinic. `status` filters on the appointment status (any value of the enum, including `Cancelled`), `date` on the slot's date — an invalid value for either is a `400`, so a typo in a filter is reported instead of silently returning everything.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "dentist",
+          "receptionist",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "Only appointments in this status.",
+            "schema": {
+              "$ref": "#/components/schemas/AppointmentStatus"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "description": "Only appointments on this day, as `YYYY-MM-DD`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The matching appointments, with patient, dentist, service and time.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Appointment"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`status` is not one of the appointment statuses, or `date` is not a real `YYYY-MM-DD` date.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "bookAppointment",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "Book a slot",
+        "description": "Books one open, future slot for one service. A patient books for themselves and `patient_id` is ignored; a receptionist or admin books for the patient named in `patient_id`. The slot row is locked while it is taken, so two people reaching for it at the same moment cannot both succeed — the second is a `409`. The booking is committed before any calendar, notification or email side effect, so a provider that is down cannot undo it or slow the answer.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "admin",
+          "receptionist"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The appointment exists, `Pending`, and the slot is now booked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`schedule_id` or `service_id` is missing, `patient_id` is missing for staff, or the slot is already in the past.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The slot, the service or the patient does not exist (including an id that is not a whole number).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The slot is no longer open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/me": {
+      "get": {
+        "operationId": "listMyAppointments",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "My appointments",
+        "description": "Every appointment the calling patient has booked, newest first. `patient` only: the staff listing above is a different operation, with a different visibility rule, so a staff token cannot read this by accident and a patient cannot read the clinic.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient"
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's own appointments.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Appointment"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/{id}/attend": {
+      "patch": {
+        "operationId": "confirmAttendance",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "Patient confirms they will come",
+        "description": "Answers the reminder by stamping `patient_confirmed_at`, without moving the status. Only the appointment's own patient may call it, and anyone else — including another patient — gets a `404` rather than a `403`, so an id cannot be probed to find out whose appointment it is. Only a `Pending` or `Confirmed` appointment can be confirmed; anything else is a `409`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `appointment_id` to confirm.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The confirmation was recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, no appointment has it, or it is not the caller's own appointment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The appointment is neither pending nor confirmed, so it cannot be confirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/{id}/cancel": {
+      "patch": {
+        "operationId": "cancelAppointment",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "Cancel an appointment",
+        "description": "Marks the appointment `Cancelled` and frees its slot back to `Open` in one transaction, then removes the appointment from every enabled calendar and tells the patient. A patient may cancel only their own appointment (`403`); a receptionist or admin may cancel any. Only a `Pending` or `Confirmed` appointment can be cancelled (`409`).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "admin",
+          "receptionist"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `appointment_id` to cancel.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The appointment was cancelled and the slot freed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a patient and this is not their appointment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no appointment has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The appointment is not pending or confirmed, so it cannot be cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/{id}/providers": {
+      "get": {
+        "operationId": "getAppointmentProviders",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "What each calendar recorded for one appointment",
+        "description": "The per-provider evidence for one appointment: for every calendar that was asked about it, its state, the external identity it recorded, the last error and when the row was last written. An empty array is a normal answer — it means no provider was ever asked, which is the state of an appointment booked while every calendar was off. A dentist may read only their own appointments; admin, receptionist and assistant any.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "dentist",
+          "receptionist",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `appointment_id` whose calendar records to read.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One entry per provider that was asked; empty when none was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProviderState"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist and this is not their appointment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no appointment has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/appointments/{id}/status": {
+      "patch": {
+        "operationId": "changeAppointmentStatus",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "Move an appointment along the visit flow",
+        "description": "Sets one of `Confirmed`, `Checked In`, `In Progress` or `Done` — the only values this operation accepts, so anything else, including `Cancelled`, is a `400`. The permitted role depends on the target status, not only on the token: `Confirmed` by a dentist, admin or receptionist; `Checked In` by a receptionist or admin; `In Progress` and `Done` by a dentist or admin. `x-required-roles` lists only the union the route guard admits, because the extension is one flat list; the per-status narrowing is in the handler and answers `403`, the same code as a role outside the union. The move itself is checked: a target that may not follow the current status is a `409`, and `Checked In` is only possible on the appointment's own day (`409`). A dentist may change only their own appointments (`403`). Leaving for `In Progress` or `Done` removes the appointment from every calendar once the change is committed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin",
+          "receptionist"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `appointment_id` to move.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppointmentStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The appointment now has the requested status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`status` is not one of `Confirmed`, `Checked In`, `In Progress`, `Done`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role is outside the route guard, the role may not make this particular change for the target status, or the appointment belongs to another dentist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no appointment has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The target status may not follow the current one, or a check-in was attempted on a day other than the appointment's.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records": {
+      "get": {
+        "operationId": "listRecords",
+        "tags": [
+          "records"
+        ],
+        "summary": "Every patient, for the records page",
+        "description": "One row per patient with the allergy note and the date of the last recorded visit, by name — the index the records page is built from, not a record. A patient with no profile yet still appears, with `allergies` null. Admin, receptionist and assistant only.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every patient, by name, with allergies and last visit date.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PatientRecordSummary"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/follow-ups": {
+      "get": {
+        "operationId": "listFollowUps",
+        "tags": [
+          "records"
+        ],
+        "summary": "Follow-ups nobody has booked yet",
+        "description": "Visits where the dentist asked for a follow-up and no later appointment has been booked for that patient since — the front desk's call list, oldest follow-up date first. An appointment that was cancelled does not count as booked, so a cancelled follow-up returns to the list. Admin and receptionist only.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "receptionist"
+        ],
+        "responses": {
+          "200": {
+            "description": "The follow-ups still waiting to be booked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FollowUp"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/{patientId}": {
+      "get": {
+        "operationId": "getRecord",
+        "tags": [
+          "records"
+        ],
+        "summary": "One patient's whole record",
+        "description": "Everything a signed-in user may see of one patient: the account details, the medical profile, the odontogram findings, the treatment plans with their priced items, the visit history, and the appointments a visit can be attached to. Who may open it decides what comes back. Admin, receptionist and assistant may open any patient's record; a dentist only a patient who has an appointment with them (`403` otherwise); a patient only their own (`403` otherwise). The receptionist sees the profile and the plans but no clinical half: `findings` and `treatments` are empty, the profile's clinic `notes` is null, and `appointments` is empty. `appointments` is filled for a dentist and the admin only, and a dentist sees only their own appointments with that patient.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "patientId",
+            "in": "path",
+            "required": true,
+            "description": "The `user_id` of the patient whose record to read.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The parts of the patient's record the caller may see.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PatientRecordView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A patient read a record that is not their own, or a dentist read a patient who has no appointment with them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`patientId` is not a whole number, or no patient account has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "saveRecordProfile",
+        "tags": [
+          "records"
+        ],
+        "summary": "Save a patient's details and medical history",
+        "description": "Saves the account name and phone and the medical profile, creating the profile the first time it is saved. The record must be one the caller may open: a patient only their own (`403`), a dentist only a patient they have seen (`403`). The clinic `notes` field is ignored for a patient and for a receptionist — it is clinical — and kept for a dentist and the admin. Empty strings clear the optional fields.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "dentist",
+          "receptionist",
+          "patient"
+        ],
+        "parameters": [
+          {
+            "name": "patientId",
+            "in": "path",
+            "required": true,
+            "description": "The `user_id` of the patient whose record to save.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The details were saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field the record cannot hold: a blank or over-long name, a birth date that is not a real date in the past, a sex outside `Male`/`Female`, a blood type outside the eight, or any text over its length limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles; a patient saved a record that is not their own; or a dentist saved a patient who has no appointment with them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`patientId` is not a whole number, or no patient account has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/{patientId}/teeth/{tooth}": {
+      "post": {
+        "operationId": "recordToothFinding",
+        "tags": [
+          "records"
+        ],
+        "summary": "Record an odontogram finding on one tooth",
+        "description": "Appends a finding to the patient's odontogram. Nothing is overwritten: the newest row for a tooth is its current state and the older rows are its examination history, so a correction is another finding rather than an edit. `tooth` is an FDI number — adult quadrants 11–48, baby 51–85 — and `condition` one of the tooth conditions. `surfaces` is kept only for `Caries`, `Filled` and `Fractured`; for those, the letters M, O, D, B and L are accepted in any order and stored in that fixed order, any other letter is a `400`, and any other condition ignores the field. Dentist and admin only, and a dentist must still be allowed to open the record.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "patientId",
+            "in": "path",
+            "required": true,
+            "description": "The `user_id` of the patient.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "tooth",
+            "in": "path",
+            "required": true,
+            "description": "The FDI tooth number: 11–48 for adult teeth, 51–85 for baby teeth.",
+            "schema": {
+              "type": "integer",
+              "minimum": 11,
+              "maximum": 85
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToothFindingRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The finding was recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The tooth is not an FDI number, the condition is not one of the tooth conditions, a surface letter is outside M, O, D, B, L, or the note is too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist and this patient has no appointment with them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`patientId` is not a whole number, or no patient account has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/{patientId}/plans": {
+      "post": {
+        "operationId": "createTreatmentPlan",
+        "tags": [
+          "records"
+        ],
+        "summary": "Propose a treatment plan",
+        "description": "Creates a `Proposed` plan with priced items and notifies the patient. The prices are copied from the service catalogue when the plan is made, so a later price change does not rewrite an estimate the patient has already been shown; the total is the sum of the items. Between one and thirty procedures; an unknown service is a `404`, an invalid tooth or a missing diagnosis is a `400`.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "patientId",
+            "in": "path",
+            "required": true,
+            "description": "The `user_id` of the patient the plan is for.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TreatmentPlanRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The plan was created, `Proposed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The diagnosis is blank, no procedure was listed, more than thirty were, one of the tooth numbers is not an FDI number, or a text field is too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist and this patient has no appointment with them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`patientId` is not a whole number, no patient account has it, or one of the services does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/plans/{planId}/decision": {
+      "patch": {
+        "operationId": "decideTreatmentPlan",
+        "tags": [
+          "records"
+        ],
+        "summary": "Approve or decline a treatment plan",
+        "description": "Records the decision on a `Proposed` plan — by the patient, or by staff at the desk on their behalf — and notifies the dentist who proposed it. A plan can be decided once: a second decision is a `409`. The record the plan belongs to must still be openable by the caller, so a patient may decide only their own plan (`403`) and a dentist only a patient they have seen (`403`).",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist"
+        ],
+        "parameters": [
+          {
+            "name": "planId",
+            "in": "path",
+            "required": true,
+            "description": "The `plan_id` to decide.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanDecisionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The decision was recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`decision` is neither `Approved` nor `Declined`, or the note is too long.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, a patient decided a plan that is not theirs, or a dentist decided a plan for a patient they have not seen.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`planId` is not a whole number, no plan has it, or the patient account is gone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The plan has already been decided.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/plans/{planId}": {
+      "delete": {
+        "operationId": "deleteTreatmentPlan",
+        "tags": [
+          "records"
+        ],
+        "summary": "Remove a treatment plan",
+        "description": "Removes a plan that is still `Proposed` or has been `Declined`; an approved or completed plan is a `409`, because it is the record of an agreement or of work done. A dentist may remove only a plan they made (`403`); an admin may remove any. The items go with the plan.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "planId",
+            "in": "path",
+            "required": true,
+            "description": "The `plan_id` to remove.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plan was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist who did not make this plan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`planId` is not a whole number, or no plan has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The plan is approved or completed, so it cannot be removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/{patientId}/treatments": {
+      "post": {
+        "operationId": "recordVisit",
+        "tags": [
+          "records"
+        ],
+        "summary": "Record a visit",
+        "description": "Writes one visit — what was found, diagnosed and done — together with the plan procedures finished in it and the materials taken from stock, in one transaction. `visit_date` must be a real date that is not in the future; a `treatment` (a procedure was actually done) needs `consent_given: true`; a `follow_up_date` must be after the visit. Sending `appointment_id` closes that appointment as `Done` if it is still open, refuses a cancelled one (`409`), and lets a dentist attach only their own appointments (`403`). `plan_item_ids` may name only procedures of an approved plan of this patient that are not already done (`409`; unknown ones are `404`), and a plan whose every procedure is done becomes `Completed`. `stock` decrements inventory — `409` when there is not enough, `404` for an unknown item — and the admins are notified when an item reaches its reorder level. The front desk is notified when a follow-up is asked for.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "patientId",
+            "in": "path",
+            "required": true,
+            "description": "The `user_id` of the patient who was seen.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The visit was recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisitCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A visit field the record cannot hold: a visit date that is not a real date or is in the future, a blank diagnosis, a procedure without recorded consent, a follow-up date not after the visit, a material quantity that is not a whole number above zero, or a text field over its limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, a dentist recorded a visit for a patient they have not seen, or a dentist attached an appointment of another dentist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`patientId` is not a whole number or is not a patient, the appointment does not belong to this patient, a plan item is not this patient's, or an inventory item does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The appointment is cancelled, a plan item is not from an approved plan or is already done, or there is not enough of a material in stock.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/records/treatments/{id}": {
+      "put": {
+        "operationId": "updateVisit",
+        "tags": [
+          "records"
+        ],
+        "summary": "Correct a recorded visit",
+        "description": "Rewrites the visit's text fields, with the same validation as recording it. The dentist who wrote it may correct it, another dentist is a `403`, and an admin may correct any. This is for the notes of the visit, not its consequences: the plan procedures it finished and the stock it took stay as recorded.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `record_id` of the visit to correct.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisitFields"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The visit was updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A visit field the record cannot hold: a visit date that is not a real date or is in the future, a blank diagnosis, a procedure without recorded consent, a follow-up date not after the visit, or a text field over its limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist who did not write this visit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no visit has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteVisit",
+        "tags": [
+          "records"
+        ],
+        "summary": "Remove a wrongly recorded visit",
+        "description": "Deletes the visit. Plan procedures that were recorded in it become not done again, and a plan it had completed returns to `Approved`. Materials it took from stock stay taken: the inventory ledger is a history of what happened, not a consequence of this row. The same ownership rule as correcting it applies — the dentist who wrote it, or an admin.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `record_id` of the visit to remove.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The visit was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist who did not write this visit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no visit has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -643,6 +2939,1575 @@
           "message"
         ],
         "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "AppointmentStatus": {
+        "type": "string",
+        "description": "Where an appointment stands. `Pending`, `Confirmed`, `Checked In` and `In Progress` lead to `Done`; `Cancelled` is reached only through the cancel operation, never through the visit flow.",
+        "enum": [
+          "Pending",
+          "Confirmed",
+          "Cancelled",
+          "Done",
+          "Checked In",
+          "In Progress"
+        ]
+      },
+      "SlotStatus": {
+        "type": "string",
+        "description": "`Open` can be booked. `Booked` has an appointment and comes back to `Open` when that appointment is cancelled.",
+        "enum": [
+          "Open",
+          "Booked"
+        ]
+      },
+      "ToothCondition": {
+        "type": "string",
+        "description": "What a finding records on a tooth. The surfaces apply to `Caries`, `Filled` and `Fractured` only.",
+        "enum": [
+          "Healthy",
+          "Caries",
+          "Missing",
+          "Filled",
+          "Crown",
+          "Fractured",
+          "Extracted",
+          "Root Canal",
+          "Impacted"
+        ]
+      },
+      "PlanStatus": {
+        "type": "string",
+        "description": "`Proposed` until the patient decides; `Completed` once every one of its procedures has been done in a visit.",
+        "enum": [
+          "Proposed",
+          "Approved",
+          "Declined",
+          "Completed"
+        ]
+      },
+      "PatientSummary": {
+        "type": "object",
+        "description": "One active patient account, as the booking form lists it.",
+        "required": [
+          "user_id",
+          "name",
+          "email",
+          "phone"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "description": "The account id, which is also the `patientId` the record endpoints take."
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PatientRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The patient's full name."
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "description": "Used to log in; unique across the clinic."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "description": "At least six characters; handed to the patient."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional contact number."
+          }
+        }
+      },
+      "PatientAccount": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "message"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "description": "The new account id."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Dentist": {
+        "type": "object",
+        "description": "One dentist profile with its login account.",
+        "required": [
+          "dentist_id",
+          "user_id",
+          "name",
+          "email",
+          "phone",
+          "specialization"
+        ],
+        "properties": {
+          "dentist_id": {
+            "type": "integer",
+            "description": "The id the schedule endpoints and `schedule_id`-bearing rows use."
+          },
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "specialization": {
+            "type": "string"
+          }
+        }
+      },
+      "DentistCreateRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "specialization": {
+            "type": "string",
+            "description": "Defaults to `General Dentistry` when blank."
+          }
+        }
+      },
+      "DentistUpdateRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "description": "Optional. Omitted, the dentist keeps the current password; sent, it must be at least six characters."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "specialization": {
+            "type": "string",
+            "description": "Defaults to `General Dentistry` when blank."
+          }
+        }
+      },
+      "DentistCreated": {
+        "type": "object",
+        "required": [
+          "dentist_id",
+          "message"
+        ],
+        "properties": {
+          "dentist_id": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Slot": {
+        "type": "object",
+        "description": "One availability slot. `schedule_date` is a date and the times are clinic-local wall clock, so both are text: `2026-11-20`, `09:00:00`.",
+        "required": [
+          "schedule_id",
+          "dentist_id",
+          "schedule_date",
+          "start_time",
+          "end_time",
+          "status"
+        ],
+        "properties": {
+          "schedule_id": {
+            "type": "integer",
+            "description": "The id to book with (`schedule_id` on `POST /api/appointments`)."
+          },
+          "dentist_id": {
+            "type": "integer"
+          },
+          "schedule_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "start_time": {
+            "type": "string",
+            "description": "`HH:MM:SS`, clinic-local."
+          },
+          "end_time": {
+            "type": "string",
+            "description": "`HH:MM:SS`, clinic-local, always later than `start_time`."
+          },
+          "status": {
+            "$ref": "#/components/schemas/SlotStatus"
+          }
+        }
+      },
+      "DentistSlot": {
+        "description": "A slot as the booking form sees it: the slot plus the dentist it belongs to.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Slot"
+          },
+          {
+            "type": "object",
+            "required": [
+              "doctor_name",
+              "specialization"
+            ],
+            "properties": {
+              "doctor_name": {
+                "type": "string"
+              },
+              "specialization": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "MySlot": {
+        "type": "object",
+        "description": "One of the calling dentist's slots, with the appointment and patient attached when the slot is booked.",
+        "required": [
+          "schedule_id",
+          "schedule_date",
+          "start_time",
+          "end_time",
+          "status"
+        ],
+        "properties": {
+          "schedule_id": {
+            "type": "integer"
+          },
+          "schedule_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "start_time": {
+            "type": "string"
+          },
+          "end_time": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SlotStatus"
+          },
+          "appointment_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The appointment on this slot when it is pending, confirmed or done; null for an open slot."
+          },
+          "appointment_status": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AppointmentStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The status of that appointment, or null."
+          },
+          "patient_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The patient of that appointment, or null."
+          }
+        }
+      },
+      "ScheduleRequest": {
+        "type": "object",
+        "required": [
+          "schedule_date",
+          "start_time",
+          "end_time"
+        ],
+        "properties": {
+          "schedule_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`. It must be a real date, and the start must still be in the future."
+          },
+          "start_time": {
+            "type": "string",
+            "description": "`HH:MM` or `HH:MM:SS`, clinic-local."
+          },
+          "end_time": {
+            "type": "string",
+            "description": "`HH:MM` or `HH:MM:SS`, later than `start_time`."
+          },
+          "slot_minutes": {
+            "type": "integer",
+            "minimum": 10,
+            "description": "Optional. Cut the range into slots of this many minutes: at least ten, dividing the range evenly, at most 48 slots. Omitted, the range is one slot."
+          },
+          "dentist_id": {
+            "type": "integer",
+            "description": "Who the slots are for. Required for an admin; ignored for a dentist, who always adds their own."
+          }
+        }
+      },
+      "ScheduleCreated": {
+        "type": "object",
+        "required": [
+          "created",
+          "message"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "description": "How many slots were added: one, or the number the range was cut into."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Appointment": {
+        "type": "object",
+        "description": "One appointment with everything a list row shows: the patient, the slot, the dentist, the service and the price. Times are clinic-local text, as in `Slot`.",
+        "required": [
+          "appointment_id",
+          "status",
+          "patient_id",
+          "patient_name",
+          "schedule_id",
+          "schedule_date",
+          "start_time",
+          "end_time",
+          "dentist_id",
+          "doctor_name",
+          "service_id",
+          "service_name",
+          "price",
+          "created_at"
+        ],
+        "properties": {
+          "appointment_id": {
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AppointmentStatus"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the patient said the visit was for."
+          },
+          "patient_confirmed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the patient answered the reminder, or null. A PostgreSQL timestamp such as `2026-11-20 09:15:00+08`."
+          },
+          "checked_in_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the patient arrived, or null."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the appointment was booked."
+          },
+          "patient_id": {
+            "type": "integer"
+          },
+          "patient_name": {
+            "type": "string"
+          },
+          "patient_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "schedule_id": {
+            "type": "integer"
+          },
+          "schedule_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "start_time": {
+            "type": "string",
+            "description": "`HH:MM:SS`, clinic-local."
+          },
+          "end_time": {
+            "type": "string",
+            "description": "`HH:MM:SS`, clinic-local."
+          },
+          "dentist_id": {
+            "type": "integer"
+          },
+          "doctor_name": {
+            "type": "string"
+          },
+          "service_id": {
+            "type": "integer"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "price": {
+            "type": "number",
+            "description": "The service price at the time of reading; a plan copies the price, an appointment reads it."
+          }
+        }
+      },
+      "BookingRequest": {
+        "type": "object",
+        "required": [
+          "schedule_id",
+          "service_id"
+        ],
+        "properties": {
+          "schedule_id": {
+            "type": "integer",
+            "description": "The slot to take; it must still be `Open` and in the future."
+          },
+          "service_id": {
+            "type": "integer",
+            "description": "What the visit is for."
+          },
+          "patient_id": {
+            "type": "integer",
+            "description": "Who the appointment is for — required for a receptionist or admin, ignored for a patient, who books for themselves."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional free text from the patient, trimmed and cut to 255 characters."
+          }
+        }
+      },
+      "BookingCreated": {
+        "type": "object",
+        "required": [
+          "appointment_id",
+          "status",
+          "message"
+        ],
+        "properties": {
+          "appointment_id": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "Pending"
+            ],
+            "description": "A new booking is always `Pending`."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "ProviderState": {
+        "type": "object",
+        "description": "What one calendar recorded for one appointment. No row for a provider means it was never asked, which is a normal state.",
+        "required": [
+          "provider",
+          "state",
+          "external_identity",
+          "last_error",
+          "updated_at"
+        ],
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "The calendar binding's name, e.g. `google`."
+          },
+          "state": {
+            "type": "string",
+            "description": "`pending` while the command is due, `created` once the provider holds the event, `failed` with the reason in `last_error` (still due, so the next lifecycle touch retries), `deleted` when the provider no longer holds it.",
+            "enum": [
+              "pending",
+              "created",
+              "failed",
+              "deleted"
+            ]
+          },
+          "external_identity": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event id for Google, the path and etag for Baikal, or null while nothing is recorded."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last attempt failed, kept while the command is still due."
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "When this row was last written."
+          }
+        }
+      },
+      "AppointmentStatusRequest": {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "The target status. `Confirmed` may follow `Pending`; `Checked In` may follow `Pending` or `Confirmed`, on the appointment's own day; `In Progress` may follow `Checked In`; `Done` may follow any of the four. `Cancelled` is not accepted here.",
+            "enum": [
+              "Confirmed",
+              "Checked In",
+              "In Progress",
+              "Done"
+            ]
+          }
+        }
+      },
+      "PatientRecordSummary": {
+        "type": "object",
+        "description": "One row of the records index.",
+        "required": [
+          "user_id",
+          "name",
+          "email",
+          "phone",
+          "allergies",
+          "last_visit"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "allergies": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The allergy note from the profile, or null when there is no profile yet."
+          },
+          "last_visit": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The latest recorded visit date (`YYYY-MM-DD`), or null."
+          }
+        }
+      },
+      "FollowUp": {
+        "type": "object",
+        "description": "One visit whose follow-up has not been booked.",
+        "required": [
+          "record_id",
+          "patient_id",
+          "patient_name",
+          "visit_date",
+          "follow_up_date",
+          "reason"
+        ],
+        "properties": {
+          "record_id": {
+            "type": "integer",
+            "description": "The visit the follow-up came from."
+          },
+          "patient_id": {
+            "type": "integer"
+          },
+          "patient_name": {
+            "type": "string"
+          },
+          "patient_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visit_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "follow_up_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`, when the dentist asked for it."
+          },
+          "doctor_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The dentist who asked for it, when the visit still names one."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The procedure the visit recorded, as the reason to come back."
+          }
+        }
+      },
+      "PatientProfile": {
+        "type": "object",
+        "description": "The medical profile. Absent (`null`) until it is saved once. The clinic `notes` are null for a patient and a receptionist.",
+        "required": [
+          "patient_id",
+          "updated_at"
+        ],
+        "properties": {
+          "patient_id": {
+            "type": "integer"
+          },
+          "birth_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`."
+          },
+          "sex": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "Male",
+              "Female",
+              null
+            ]
+          },
+          "blood_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emergency_contact_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emergency_contact_phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "allergies": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "medical_conditions": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "medications": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Clinical notes. Never returned to a patient or a receptionist."
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "ToothFinding": {
+        "type": "object",
+        "description": "One odontogram finding. All of a patient's findings are returned, oldest first: the newest per tooth is its current state.",
+        "required": [
+          "finding_id",
+          "tooth",
+          "condition",
+          "created_at"
+        ],
+        "properties": {
+          "finding_id": {
+            "type": "integer"
+          },
+          "tooth": {
+            "type": "integer",
+            "description": "The FDI tooth number."
+          },
+          "condition": {
+            "$ref": "#/components/schemas/ToothCondition"
+          },
+          "surfaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The affected surfaces in fixed order, e.g. `MO`, or null."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "doctor_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          }
+        }
+      },
+      "TreatmentPlanItem": {
+        "type": "object",
+        "description": "One priced procedure of a plan. `record_id` and `done_at` are set once the procedure was done in a visit.",
+        "required": [
+          "item_id",
+          "plan_id",
+          "service_id",
+          "price"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "integer",
+            "description": "The id a visit names in `plan_item_ids` to mark it done."
+          },
+          "plan_id": {
+            "type": "integer"
+          },
+          "service_id": {
+            "type": "integer"
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "tooth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The FDI tooth this procedure is for, when the plan named one."
+          },
+          "price": {
+            "type": "number",
+            "description": "The service price when the plan was made."
+          },
+          "record_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The visit it was done in, or null."
+          },
+          "done_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TreatmentPlan": {
+        "type": "object",
+        "description": "A plan with its items and their total.",
+        "required": [
+          "plan_id",
+          "diagnosis",
+          "status",
+          "created_at",
+          "items",
+          "total"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "integer"
+          },
+          "dentist_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The dentist who proposed it, or null when the account has gone."
+          },
+          "doctor_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diagnosis": {
+            "type": "string"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlanStatus"
+          },
+          "decision_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it was declined, or what was agreed."
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreatmentPlanItem"
+            }
+          },
+          "total": {
+            "type": "number",
+            "description": "The sum of the item prices, as the estimate the patient was shown."
+          }
+        }
+      },
+      "TreatmentVisit": {
+        "type": "object",
+        "description": "One recorded visit, with the stock it took and the plan procedures it finished.",
+        "required": [
+          "record_id",
+          "patient_id",
+          "visit_date",
+          "diagnosis",
+          "consent_given",
+          "created_at",
+          "stock_used",
+          "plan_items"
+        ],
+        "properties": {
+          "record_id": {
+            "type": "integer"
+          },
+          "appointment_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The appointment the visit closed, when it was recorded from one."
+          },
+          "dentist_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "doctor_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The service of the appointment the visit closed, when there was one."
+          },
+          "visit_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "teeth": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chief_complaint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "findings": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diagnosis": {
+            "type": "string"
+          },
+          "treatment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The procedure done; null or empty for a consultation only."
+          },
+          "consent_given": {
+            "type": "boolean"
+          },
+          "materials_used": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "post_op_notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "aftercare": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "follow_up_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "stock_used": {
+            "type": "array",
+            "description": "The materials this visit took from the inventory.",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "unit",
+                "quantity"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "integer",
+                  "description": "How many were taken (a positive number)."
+                }
+              }
+            }
+          },
+          "plan_items": {
+            "type": "array",
+            "description": "The plan procedures finished in this visit, as human-readable lines, e.g. `Filling (tooth 26)`.",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AppointmentVisit": {
+        "type": "object",
+        "description": "One appointment of the patient, offered so a visit can be attached to it.",
+        "required": [
+          "appointment_id",
+          "schedule_date",
+          "start_time",
+          "status",
+          "service_name",
+          "doctor_name"
+        ],
+        "properties": {
+          "appointment_id": {
+            "type": "integer"
+          },
+          "schedule_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "start_time": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AppointmentStatus"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "service_name": {
+            "type": "string"
+          },
+          "doctor_name": {
+            "type": "string"
+          }
+        }
+      },
+      "PatientRecordView": {
+        "type": "object",
+        "description": "The record as one caller may see it. The shape is always all six keys; what is inside depends on the role. A receptionist gets `findings` and `treatments` empty, `notes` null and `appointments` empty; `appointments` is filled for a dentist and the admin only.",
+        "required": [
+          "patient",
+          "profile",
+          "findings",
+          "plans",
+          "treatments",
+          "appointments"
+        ],
+        "properties": {
+          "patient": {
+            "type": "object",
+            "required": [
+              "user_id",
+              "name",
+              "email",
+              "phone"
+            ],
+            "properties": {
+              "user_id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string",
+                "format": "email"
+              },
+              "phone": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "profile": {
+            "description": "The medical profile, or null when it has never been saved.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PatientProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToothFinding"
+            }
+          },
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreatmentPlan"
+            }
+          },
+          "treatments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TreatmentVisit"
+            }
+          },
+          "appointments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppointmentVisit"
+            }
+          }
+        }
+      },
+      "ProfileRequest": {
+        "type": "object",
+        "description": "The account name and the medical profile. Empty strings clear the optional fields. `notes` is clinical: it is ignored for a patient and a receptionist, and saved for a dentist and the admin.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "The patient account's name, not the profile's."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20
+          },
+          "birth_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`, a real date in the past."
+          },
+          "sex": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "Male",
+              "Female",
+              null
+            ]
+          },
+          "blood_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One of A+, A-, B+, B-, AB+, AB-, O+, O-."
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          },
+          "emergency_contact_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "emergency_contact_phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20
+          },
+          "allergies": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "medical_conditions": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "medications": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 5000,
+            "description": "Clinic notes. Ignored for a patient and a receptionist."
+          }
+        }
+      },
+      "ToothFindingRequest": {
+        "type": "object",
+        "required": [
+          "condition"
+        ],
+        "properties": {
+          "condition": {
+            "$ref": "#/components/schemas/ToothCondition"
+          },
+          "surfaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Any of M, O, D, B, L in any order, e.g. `om`; stored as `MO`. Kept only for `Caries`, `Filled` and `Fractured`, ignored for every other condition. Any other letter is a 400."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255
+          }
+        }
+      },
+      "TreatmentPlanRequest": {
+        "type": "object",
+        "required": [
+          "diagnosis",
+          "items"
+        ],
+        "properties": {
+          "diagnosis": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 30,
+            "items": {
+              "$ref": "#/components/schemas/TreatmentPlanItemRequest"
+            }
+          }
+        }
+      },
+      "TreatmentPlanItemRequest": {
+        "type": "object",
+        "required": [
+          "service_id"
+        ],
+        "properties": {
+          "service_id": {
+            "type": "integer",
+            "description": "The catalogue service; its price is copied into the plan."
+          },
+          "tooth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The FDI tooth the procedure is for, when it is for one."
+          }
+        }
+      },
+      "PlanCreated": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "message"
+        ],
+        "properties": {
+          "plan_id": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "PlanDecisionRequest": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "Approved",
+              "Declined"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000,
+            "description": "Why it was declined, or what was agreed."
+          }
+        }
+      },
+      "VisitFields": {
+        "type": "object",
+        "description": "The text of one visit. A `treatment` means a procedure was done, which requires `consent_given: true`; a consultation-only visit leaves `treatment` empty.",
+        "required": [
+          "visit_date",
+          "diagnosis"
+        ],
+        "properties": {
+          "visit_date": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`, a real date that is not in the future."
+          },
+          "diagnosis": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "treatment": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000,
+            "description": "The procedure done; needs consent."
+          },
+          "consent_given": {
+            "type": "boolean",
+            "description": "Whether the patient consented to the procedure."
+          },
+          "teeth": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 100
+          },
+          "chief_complaint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "findings": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 5000
+          },
+          "materials_used": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "post_op_notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "aftercare": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2000
+          },
+          "follow_up_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`, after `visit_date`; notifies the front desk."
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 5000
+          }
+        }
+      },
+      "VisitRequest": {
+        "description": "The visit text, plus the appointment it closes, the plan procedures it finishes and the stock it takes.",
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/VisitFields"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "appointment_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "The appointment this visit closes as `Done`. It must belong to this patient; a dentist may only attach their own."
+              },
+              "plan_item_ids": {
+                "type": "array",
+                "description": "Procedures of an approved plan of this patient, to mark done in this visit.",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "stock": {
+                "type": "array",
+                "description": "Materials taken from the inventory for this visit.",
+                "items": {
+                  "$ref": "#/components/schemas/StockUse"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "StockUse": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "quantity"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "integer"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "A whole number above zero."
+          }
+        }
+      },
+      "VisitCreated": {
+        "type": "object",
+        "required": [
+          "record_id",
+          "message"
+        ],
+        "properties": {
+          "record_id": {
+            "type": "integer"
+          },
           "message": {
             "type": "string"
           }

@@ -14,8 +14,10 @@
 // what the app actually mounts, so adding a route to an undocumented module is a visible decision
 // (document it, or raise the count here) rather than a silent widening of the gap.
 //
-// Tickets 14 and 15 document these modules and delete their entries; when the list is empty the
-// concept — and this file — go away.
+// Tickets 14 and 15 document these modules and delete their entries. Ticket 14 has documented the
+// clinical half — appointments, records, patients, dentists and schedules — and removed its five
+// entries, so what is left here is ticket 15's operational half. When the list is empty the concept —
+// and this file — go away.
 
 export interface UndocumentedModule {
   /** The module as it is named in the codebase and in the ticket that will document it. */
@@ -33,50 +35,6 @@ export interface UndocumentedModule {
 }
 
 export const UNDOCUMENTED_MODULES: readonly UndocumentedModule[] = [
-  // ---- ticket 14: the clinical API ----
-  {
-    module: 'appointments',
-    prefix: '/api/appointments',
-    source: 'src/routes/appointments.ts',
-    routes: 7,
-    ticket: 14,
-    reason: 'Booking, the visit flow and per-provider state: the largest response shapes in the API.',
-  },
-  {
-    module: 'records',
-    prefix: '/api/records',
-    source: 'src/routes/records.ts',
-    routes: 11,
-    ticket: 14,
-    reason: 'The electronic record: odontogram, treatment plans and visits, and role-scoped reads.',
-  },
-  {
-    module: 'patients',
-    prefix: '/api/patients',
-    source: 'src/routes/patients.ts',
-    routes: 2,
-    ticket: 14,
-    reason: 'Patient creation and listing feed the record endpoints documented with records.',
-  },
-  {
-    module: 'dentists',
-    prefix: '/api/dentists',
-    source: 'src/routes/dentists.ts',
-    routes: 5,
-    ticket: 14,
-    reason: 'Dentist CRUD and the per-day schedule view the booking form reads.',
-  },
-  {
-    // Ticket 15's list also names schedules. Whichever ticket documents the module removes this
-    // entry; the conformance test does not care which one did it.
-    module: 'schedules',
-    prefix: '/api/schedules',
-    source: 'src/routes/schedules.ts',
-    routes: 3,
-    ticket: 14,
-    reason: 'Availability slots: the dentist-owned half of booking, documented with appointments.',
-  },
-
   // ---- ticket 15: the operational API ----
   {
     module: 'users',
