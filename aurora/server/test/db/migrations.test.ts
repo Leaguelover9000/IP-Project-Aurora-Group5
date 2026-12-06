@@ -14,6 +14,7 @@ const tables = [
   'schedules',
   'appointments',
   'provider_states',
+  'deliveries',
   'notifications',
   'patient_records',
   'treatment_records',

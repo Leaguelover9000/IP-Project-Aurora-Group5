@@ -6,10 +6,29 @@ import { findProviderStates } from '../integrations/calendar/state.ts';
 import { db } from '../db/index.ts';
 import { appointmentStatus, appointments, dentists, schedules, services, users, type AppointmentStatus } from '../db/schema.ts';
 import { auth, me, role, type Role } from '../middleware/auth.ts';
+import type { EmailFacts } from '../integrations/email/bodies.ts';
 import { dentistUserId, notify } from '../notify.ts';
-import { clinicToday, httpError, isDate, isFuture, toId } from '../utils.ts';
+import { clinicToday, httpError, isDate, isFuture, longDate, toClock, toId } from '../utils.ts';
 
 const router = Router();
+
+// The facts an email may state about an appointment: dentist, service, date and time. Built from the
+// row, so the patient's reason for the visit and anything clinical on their record cannot ride along.
+function emailFacts(appt: {
+  appointment_id: number;
+  doctor_name: string;
+  service_name: string;
+  schedule_date: string;
+  start_time: string;
+}): EmailFacts {
+  return {
+    appointmentId: appt.appointment_id,
+    doctorName: appt.doctor_name,
+    serviceName: appt.service_name,
+    date: appt.schedule_date,
+    startTime: appt.start_time,
+  };
+}
 
 // users appears twice: once as the patient, once as the dentist's login account
 const patient = alias(users, 'p');
@@ -107,6 +126,15 @@ router.post('/', auth, role('patient', 'admin', 'receptionist'), async (req, res
       await dentistUserId(booked.dentist_id),
       `New booking: ${booked.patient_name} on ${booked.schedule_date} at ${booked.start_time.slice(0, 5)} (${booked.service_name})`,
       '/dentist-appointments',
+      { kind: 'booking-notice' },
+    );
+    // The patient's own confirmation, in the app and by email: one event, one set of facts, so the two
+    // views cannot drift apart.
+    await notify(
+      booked.patient_id,
+      `Your appointment with ${booked.doctor_name} is booked for ${longDate(booked.schedule_date)} at ${toClock(booked.start_time)} (${booked.service_name}).`,
+      '/my-appointments',
+      { kind: 'booking-confirmation', email: emailFacts(booked) },
     );
   }
 
@@ -168,6 +196,16 @@ router.patch('/:id/cancel', auth, role('patient', 'admin', 'receptionist'), asyn
 
   // Only after the cancellation has committed: a calendar problem cannot undo it.
   await calendar.cancelled(id);
+  // The patient is told it is cancelled — in the app and by email, from the same appointment facts.
+  const [cancelled] = await findAppointments(eq(appointments.appointment_id, id));
+  if (cancelled) {
+    await notify(
+      cancelled.patient_id,
+      `Your appointment with ${cancelled.doctor_name} on ${longDate(cancelled.schedule_date)} at ${toClock(cancelled.start_time)} (${cancelled.service_name}) has been cancelled.`,
+      '/my-appointments',
+      { kind: 'cancellation', email: emailFacts(cancelled) },
+    );
+  }
   res.json({ message: 'Appointment cancelled' });
 });
 
@@ -222,6 +260,7 @@ router.patch('/:id/status', auth, role('dentist', 'admin', 'receptionist'), asyn
       await dentistUserId(appt.dentist_id),
       `${appt.patient_name} has checked in and is waiting (${appt.start_time.slice(0, 5)}, ${appt.service_name})`,
       '/queue',
+      { kind: 'check-in' },
     );
   }
   res.json({ message: `Appointment marked ${status}` });
