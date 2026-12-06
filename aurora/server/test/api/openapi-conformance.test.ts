@@ -28,8 +28,11 @@
 //
 //   * a trailing slash is dropped, because a router's own `/` mounts as `/api/health/` while the
 //     document writes `/api/health`;
-//   * every `:name` becomes `:param`, so `/api/appointments/:id/providers` and a document that says
-//     `:appointmentId` describe the same route and are not reported as different;
+//   * every parameter becomes `:param` on both sides: Express names them with a colon in the mounted
+//     router (`/api/appointments/:id/providers`) while an OpenAPI path template names them with braces
+//     (`/api/appointments/{id}/providers`), and `/api/appointments/{appointmentId}/providers` is the
+//     same route too. Comparing the two spellings literally would report every parameterised route as
+//     missing from the document and every parameterised operation as fiction — the opposite of true;
 //   * HEAD is dropped, because Express adds it to every GET route implicitly. Documenting it would
 //     be noise; a client that GETs can HEAD.
 //
@@ -184,10 +187,15 @@ function joinPath(prefix: string, child: string): string {
   return canonical(joined);
 }
 
-/** `/api/health/` → `/api/health`; `:appointmentId` and `:id` → `:param`. */
+/**
+ * `/api/health/` → `/api/health`; `{patientId}`, `:appointmentId` and `:id` → `:param`. A path's literal
+ * segments are untouched, so two routes stay distinct unless their shape really is the same.
+ */
 function canonical(routePath: string): string {
   const withoutTrailingSlash = routePath.length > 1 ? routePath.replace(/\/+$/, '') : routePath;
-  return withoutTrailingSlash.replace(/:([A-Za-z0-9_]+)/g, ':param');
+  return withoutTrailingSlash
+    .replace(/\{[A-Za-z0-9_]+\}/g, ':param') // the document's brace template
+    .replace(/:([A-Za-z0-9_]+)/g, ':param'); // the mounted router's named parameter
 }
 
 function routeKey(method: string, routePath: string): string {
@@ -218,9 +226,13 @@ function gapFor(routePath: string): (typeof UNDOCUMENTED_MODULES)[number] | unde
 //   * 500 — the error handler's fallback, reachable from every handler. Documenting it per operation
 //     would read as a promise that the operation fails.
 //   * 400 `Invalid JSON` — the body parser, before any handler. A 400 in a list below therefore always
-//     means the handler validated its input, and the rules test requires such an operation to
-//     document a request body.
+//     means the handler validated its input, and the rules test requires such an operation to declare
+//     the input it validated (a request body, or the query parameters of a filtering GET).
 //   * 405 — the app never emits it; an unimplemented method is the catch-all 404 (asserted below).
+//
+// A signature here is written the way the document writes a path, `{id}`, because that is the natural
+// way to read it. The comparison normalises both sides through routeKey(), exactly as the drift tests
+// do, so `:id` and `{id}` are one route here too.
 const PRODUCIBLE_STATUS_CODES: Record<string, readonly number[]> = {
   // Public artifacts: a file read at import, sent as-is. Nothing to validate, nothing to miss.
   'GET /api/openapi.json': [200],
@@ -236,7 +248,96 @@ const PRODUCIBLE_STATUS_CODES: Record<string, readonly number[]> = {
   'GET /api/auth/me': [200, 401, 404],
   // Name and phone validation (400), then the token check (401).
   'PUT /api/auth/me': [200, 400, 401],
+
+  // ---- clinical modules (ticket 14) ----------------------------------------------------------
+  //
+  // Read off the five route modules and the shared middleware, operation by operation. The pattern
+  // throughout: 401 from `auth`; 403 from `role()` or from a handler's own ownership/record check;
+  // 404 from `toId()` (a malformed id is a missing record, never a 400) or from a look-up miss; 400
+  // only where the handler validates a value it was given; 409 where the state refuses the change.
+
+  // patients
+  // One SELECT over the active patient accounts; nothing to reject.
+  'GET /api/patients': [200, 401, 403],
+  // Name/email/password validation (400); the unique email is the error handler's 23505 mapping (409).
+  'POST /api/patients': [201, 400, 401, 403, 409],
+
+  // dentists
+  // The join and the list; nothing to validate.
+  'GET /api/dentists': [200, 401],
+  // A date that does not exist (400); `toId` or an unknown dentist (404). Any signed-in role passes.
+  'GET /api/dentists/{id}/schedule': [200, 400, 401, 404],
+  // Name/email/password validation (400), the admin guard (403), the unique email (409).
+  'POST /api/dentists': [201, 400, 401, 403, 409],
+  // The same validation, `toId`/look-up (404), and moving the email onto another account (409).
+  'PUT /api/dentists/{id}': [200, 400, 401, 403, 404, 409],
+  // The handler's own refusal while active appointments exist (409); `toId`/look-up (404).
+  'DELETE /api/dentists/{id}': [200, 401, 403, 404, 409],
+
+  // schedules
+  // The dentist's own slots; the role guard is the only refusal.
+  'GET /api/schedules/me': [200, 401, 403],
+  // Seven handler validations (400), `toId`/unknown dentist (404), an overlapping slot (409).
+  'POST /api/schedules': [201, 400, 401, 403, 404, 409],
+  // `toId`/look-up (404), not your slot (403), the slot is booked (409).
+  'DELETE /api/schedules/{id}': [200, 401, 403, 404, 409],
+
+  // appointments
+  // Staff listing: a bad `status` or `date` filter is the handler's own 400; the dentist scoping is
+  // data visibility, not a refusal.
+  'GET /api/appointments': [200, 400, 401, 403],
+  // Book: missing ids or a past slot (400), slot/service/patient missing (404), slot taken (409).
+  'POST /api/appointments': [201, 400, 401, 403, 404, 409],
+  // The patient's own list.
+  'GET /api/appointments/me': [200, 401, 403],
+  // Someone else's appointment is a 404 on purpose, so an id cannot be probed; the status can refuse (409).
+  'PATCH /api/appointments/{id}/attend': [200, 401, 403, 404, 409],
+  // Not your appointment (403), missing (404), a status that cannot be cancelled (409).
+  'PATCH /api/appointments/{id}/cancel': [200, 401, 403, 404, 409],
+  // The provider rows; a dentist may only read their own appointment (403), a missing one is 404.
+  'GET /api/appointments/{id}/providers': [200, 401, 403, 404],
+  // An unknown target status (400), the per-status role rule and the dentist's own-appointment rule
+  // (both 403), a missing appointment (404), an illegal transition or an off-day check-in (409).
+  'PATCH /api/appointments/{id}/status': [200, 400, 401, 403, 404, 409],
+
+  // records
+  // The records index; the role guard is the only refusal.
+  'GET /api/records': [200, 401, 403],
+  // The follow-up list; the role guard is the only refusal.
+  'GET /api/records/follow-ups': [200, 401, 403],
+  // Any signed-in role, narrowed inside `openRecord`: a patient's other record and a dentist's unseen
+  // patient are 403; `toId` or a non-patient account is 404.
+  'GET /api/records/{patientId}': [200, 401, 403, 404],
+  // Five field validations (400), the record-access rules (403), `toId`/non-patient (404).
+  'PUT /api/records/{patientId}': [200, 400, 401, 403, 404],
+  // A tooth, a condition and a surface letter (400); record access (403); the patient (404).
+  'POST /api/records/{patientId}/teeth/{tooth}': [201, 400, 401, 403, 404],
+  // Diagnosis, item count and tooth (400), an unknown service (404), record access (403).
+  'POST /api/records/{patientId}/plans': [201, 400, 401, 403, 404],
+  // The decision and its note (400), record access for the plan's patient (403), the plan or its
+  // patient missing (404), a plan already decided (409).
+  'PATCH /api/records/plans/{planId}/decision': [200, 400, 401, 403, 404, 409],
+  // `toId`/look-up (404), a plan another dentist proposed (403), an approved or completed plan (409).
+  'DELETE /api/records/plans/{planId}': [200, 401, 403, 404, 409],
+  // The visit fields and the material quantities (400); record access, another dentist's appointment
+  // and a non-patient id (403/404); a cancelled appointment, a plan item not from an approved plan or
+  // already done, and stock that runs out (409).
+  'POST /api/records/{patientId}/treatments': [201, 400, 401, 403, 404, 409],
+  // The same field validation (400), another dentist's visit (403), `toId`/look-up (404).
+  'PUT /api/records/treatments/{id}': [200, 400, 401, 403, 404],
+  // The same ownership rule as correcting it; a deleted visit needs no other state.
+  'DELETE /api/records/treatments/{id}': [200, 401, 403, 404],
 };
+
+/** `GET /api/records/{id}` → `GET /api/records/:param`, the same key the document is read into. */
+function expectationKey(signature: string): string {
+  const [method, ...route] = signature.split(' ');
+  return routeKey(method, route.join(' '));
+}
+
+const expectations = new Map(
+  Object.entries(PRODUCIBLE_STATUS_CODES).map(([signature, codes]) => [expectationKey(signature), codes]),
+);
 
 const ROLES = ['patient', 'dentist', 'admin', 'receptionist', 'assistant'];
 
@@ -327,11 +428,36 @@ test('a documented operation is still mounted', () => {
   );
 });
 
+test('a parameterised path is compared by its shape, not by its spelling', () => {
+  // Express names a parameter with a colon in the mounted router; an OpenAPI path template names it
+  // with braces. Both spellings are the same route, and the many parameterised clinical operations
+  // depend on the comparison saying so. If it did not, documenting a route correctly would make the
+  // drift tests report that correct spelling as missing *and* as fiction.
+  assert.equal(
+    routeKey('GET', '/api/appointments/{id}/providers'),
+    routeKey('GET', '/api/appointments/:id/providers'),
+    'the document writes {id}, the router writes :id — routeKey must treat them as one route',
+  );
+  assert.ok(
+    mountedKeys.has(routeKey('GET', '/api/appointments/{id}/providers')),
+    'the brace spelling must match the mounted GET /api/appointments/:id/providers',
+  );
+  assert.ok(
+    documentOperations.has(routeKey('GET', '/api/appointments/{id}/providers')),
+    'GET /api/appointments/{id}/providers must be documented: it is the route that proves the match',
+  );
+
+  // Normalising the parameter must not normalise away a literal segment: a genuinely different path
+  // is still a different path, and is still reported as fiction / as missing.
+  assert.equal(mountedKeys.has(routeKey('GET', '/api/appointments/{id}/reminders')), false);
+  assert.equal(mountedKeys.has(routeKey('GET', '/api/appointment/{id}/providers')), false);
+});
+
 // ---- 5 and 6. status codes: the document against the handlers, and the rules it holds -------------
 
 test('documented status codes are the codes each handler can produce', () => {
   for (const [key, operation] of documentOperations) {
-    const expected = PRODUCIBLE_STATUS_CODES[key];
+    const expected = expectations.get(key);
     assert.ok(
       expected,
       `${key} is documented but has no independent expectation in PRODUCIBLE_STATUS_CODES. ` +
@@ -350,10 +476,10 @@ test('documented status codes are the codes each handler can produce', () => {
 
   // The other direction of this table too: an expectation for a route that is no longer documented
   // would quietly stop being checked the day the route was removed from the document.
-  for (const key of Object.keys(PRODUCIBLE_STATUS_CODES)) {
+  for (const signature of Object.keys(PRODUCIBLE_STATUS_CODES)) {
     assert.ok(
-      documentOperations.has(key),
-      `${key} has an expectation in PRODUCIBLE_STATUS_CODES but is not documented. Remove the entry with the operation.`,
+      documentOperations.has(expectationKey(signature)),
+      `${signature} has an expectation in PRODUCIBLE_STATUS_CODES but is not documented. Remove the entry with the operation.`,
     );
   }
 });
@@ -380,12 +506,15 @@ test('the document obeys its own status-code rules', () => {
     }
 
     // A documented 400 means "the handler validated your input", never "your JSON was malformed".
-    // That is only true if the operation has a body to validate.
+    // That is only true if the operation declares the input it validates: a request body, or query
+    // parameters (the filtering GETs validate those and have no body at all). An operation with
+    // neither has nothing to reject, so its 400 could only be the framework's parse failure.
     if (codes.includes('400')) {
       assert.ok(
-        operation.requestBody,
-        `${key} documents a 400 but no request body. A malformed JSON body is a framework-level 400 ` +
-          '(info.description) and is documented nowhere; a handler-level 400 needs a body it validates.',
+        operation.requestBody || (operation.parameters ?? []).length > 0,
+        `${key} documents a 400 but declares no request body and no parameters. A malformed JSON body ` +
+          'is a framework-level 400 (info.description) and is documented nowhere; a handler-level 400 ' +
+          'needs an input it validates.',
       );
     }
 

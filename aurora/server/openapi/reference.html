@@ -306,6 +306,11 @@
           return example(api.components?.schemas?.[name], api);
         }
         if (schema.allOf) return Object.assign({}, ...schema.allOf.map((part) => example(part, api)));
+        // A nullable value is `oneOf: [shape, null]`; show the branch that carries the shape rather
+        // than a placeholder no reader can use.
+        if (schema.oneOf) {
+          return example(schema.oneOf.find((part) => part.type !== 'null') || schema.oneOf[0], api);
+        }
         const type = Array.isArray(schema.type) ? schema.type.find((candidate) => candidate !== 'null') : schema.type;
         if (type === 'object' || schema.properties) {
           const out = {};
