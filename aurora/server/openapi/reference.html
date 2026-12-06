@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Aurora API reference</title>
+    <!--
+      The interactive reference. It renders /api/openapi.json against this running instance, so it can
+      never describe an API the server does not serve. Everything it needs is in this file: no CDN, no
+      build step, no external host, so it works on a clinic network with no internet.
+
+      The "Try it" forms send real requests. A guarded operation needs a bearer token, which you get
+      from POST /api/auth/login; paste it once and the page keeps it for the tab.
+    -->
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fbfbfa;
+        --panel: #ffffff;
+        --ink: #1d2430;
+        --muted: #5f6b7a;
+        --line: #d9dee5;
+        --accent: #0b6b52;
+        --get: #0b6b52;
+        --post: #1f4fa8;
+        --put: #8a5a00;
+        --patch: #6a2fa0;
+        --delete: #a52a2a;
+        --code: #f2f4f7;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #14181d;
+          --panel: #1b2027;
+          --ink: #e6e9ee;
+          --muted: #9aa6b4;
+          --line: #2e3742;
+          --accent: #57c3a3;
+          --code: #232a33;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 1.5rem clamp(1rem, 4vw, 3rem) 4rem;
+        background: var(--bg);
+        color: var(--ink);
+        font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      header {
+        max-width: 60rem;
+        margin: 0 auto 1.5rem;
+      }
+      h1 {
+        font-size: 1.6rem;
+        margin: 0 0 0.25rem;
+      }
+      h2 {
+        font-size: 1.1rem;
+        margin: 2rem 0 0.5rem;
+      }
+      p {
+        margin: 0.4rem 0;
+      }
+      a {
+        color: var(--accent);
+      }
+      .muted {
+        color: var(--muted);
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        align-items: end;
+        margin-top: 1rem;
+      }
+      label {
+        display: block;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      input,
+      textarea,
+      button {
+        font: inherit;
+        color: inherit;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        padding: 0.4rem 0.55rem;
+      }
+      input[type="text"],
+      input[type="search"] {
+        min-width: 16rem;
+      }
+      textarea {
+        width: 100%;
+        min-height: 6rem;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.85rem;
+      }
+      button {
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      main {
+        max-width: 60rem;
+        margin: 0 auto;
+      }
+      .operation {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        margin: 0.5rem 0;
+        overflow: hidden;
+      }
+      .operation > summary {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.6rem;
+        align-items: baseline;
+        padding: 0.6rem 0.8rem;
+        cursor: pointer;
+        list-style: none;
+      }
+      .operation > summary::-webkit-details-marker {
+        display: none;
+      }
+      .operation[open] > summary {
+        border-bottom: 1px solid var(--line);
+      }
+      .method {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #fff;
+        background: var(--get);
+        border-radius: 4px;
+        padding: 0.1rem 0.4rem;
+        min-width: 4.4rem;
+        text-align: center;
+      }
+      .method.post {
+        background: var(--post);
+      }
+      .method.put {
+        background: var(--put);
+      }
+      .method.patch {
+        background: var(--patch);
+      }
+      .method.delete {
+        background: var(--delete);
+      }
+      .path {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+      .access {
+        font-size: 0.78rem;
+        color: var(--muted);
+        margin-left: auto;
+        text-align: right;
+      }
+      .access.public {
+        color: var(--accent);
+      }
+      .body {
+        padding: 0.85rem 1rem 1.2rem;
+        display: grid;
+        gap: 1rem;
+      }
+      .body h3 {
+        font-size: 0.85rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+        margin: 0 0 0.35rem;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 0.88rem;
+      }
+      th,
+      td {
+        text-align: left;
+        vertical-align: top;
+        padding: 0.3rem 0.5rem;
+        border-bottom: 1px solid var(--line);
+      }
+      th {
+        font-weight: 600;
+        color: var(--muted);
+      }
+      pre,
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.85rem;
+      }
+      pre {
+        background: var(--code);
+        border-radius: 6px;
+        padding: 0.6rem 0.7rem;
+        overflow-x: auto;
+        margin: 0.2rem 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .status {
+        font-weight: 700;
+      }
+      .try {
+        display: grid;
+        gap: 0.5rem;
+        border-top: 1px dashed var(--line);
+        padding-top: 0.8rem;
+      }
+      .try .fields {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .error {
+        color: var(--delete);
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Aurora API reference</h1>
+      <p class="muted">
+        Rendered from <a href="/api/openapi.json">/api/openapi.json</a>, the document committed with the
+        server. Requests sent from this page go to this instance.
+      </p>
+      <div class="controls">
+        <div>
+          <label for="token">Bearer token (from POST /api/auth/login)</label>
+          <input id="token" type="text" autocomplete="off" spellcheck="false" placeholder="paste a JWT" />
+        </div>
+        <div>
+          <label for="filter">Filter by path, method or description</label>
+          <input id="filter" type="search" placeholder="e.g. health" />
+        </div>
+      </div>
+    </header>
+    <main id="app"><p class="muted">Loading the document…</p></main>
+
+    <script>
+      const state = { api: null, token: sessionStorage.getItem('aurora-token') || '' };
+      const app = document.getElementById('app');
+      const tokenInput = document.getElementById('token');
+      const filterInput = document.getElementById('filter');
+      tokenInput.value = state.token;
+      tokenInput.addEventListener('input', () => {
+        state.token = tokenInput.value.trim();
+        sessionStorage.setItem('aurora-token', state.token);
+      });
+
+      const el = (tag, className, text) => {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      };
+
+      // The document's descriptions are Markdown. Rendering just the two things they use — inline
+      // code and bold — keeps the page readable without pulling in a Markdown library.
+      function inline(parent, text) {
+        const pattern = /(\*\*[^*]+\*\*|`[^`]+`)/g;
+        let last = 0;
+        for (const match of text.matchAll(pattern)) {
+          if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+          const token = match[0];
+          if (token.startsWith('**')) {
+            const strong = el('strong');
+            inline(strong, token.slice(2, -2));
+            parent.append(strong);
+          } else {
+            parent.append(el('code', null, token.slice(1, -1)));
+          }
+          last = match.index + token.length;
+        }
+        if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+        return parent;
+      }
+
+      const withInline = (tag, className, text) => inline(el(tag, className), text);
+
+      // An example from a schema, following $ref into components. Enough to make a request by hand;
+      // this page is not a JSON Schema implementation and does not pretend to be one.
+      function example(schema, api) {
+        if (!schema) return null;
+        if (schema.example !== undefined) return schema.example;
+        if (schema.$ref) {
+          const name = schema.$ref.split('/').pop();
+          return example(api.components?.schemas?.[name], api);
+        }
+        if (schema.allOf) return Object.assign({}, ...schema.allOf.map((part) => example(part, api)));
+        const type = Array.isArray(schema.type) ? schema.type.find((candidate) => candidate !== 'null') : schema.type;
+        if (type === 'object' || schema.properties) {
+          const out = {};
+          for (const [key, value] of Object.entries(schema.properties || {})) out[key] = example(value, api);
+          return out;
+        }
+        if (type === 'array') return [example(schema.items, api)];
+        if (type === 'integer' || type === 'number') return schema.minimum ?? 0;
+        if (type === 'boolean') return true;
+        return schema.enum ? schema.enum[0] : '';
+      }
+
+      const json = (value) => JSON.stringify(value, null, 2);
+
+      function operations(api) {
+        const list = [];
+        for (const [path, item] of Object.entries(api.paths || {})) {
+          for (const [method, operation] of Object.entries(item)) {
+            if (!['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].includes(method)) continue;
+            list.push({ path, method, operation, tag: (operation.tags || ['other'])[0] });
+          }
+        }
+        return list;
+      }
+
+      function accessLabel(operation) {
+        const roles = operation['x-required-roles'];
+        if (Array.isArray(roles) && roles.length === 0) return { text: 'public', public: true };
+        if (Array.isArray(roles)) return { text: 'token: ' + roles.join(', '), public: false };
+        return { text: 'security not stated', public: false };
+      }
+
+      // The info.description is written for people: keep its headings and paragraphs instead of
+      // flattening it into one block.
+      function renderDescription(container, text) {
+        let paragraph = [];
+        let list = null;
+        const flush = () => {
+          if (paragraph.length > 0) container.append(withInline('p', 'muted', paragraph.join(' ')));
+          paragraph = [];
+          list = null;
+        };
+        for (const line of (text || '').split('\n')) {
+          if (line.startsWith('## ')) {
+            flush();
+            container.append(el('h3', null, line.slice(3)));
+          } else if (line.trim() === '') {
+            flush();
+          } else if (line.trim().startsWith('* ')) {
+            if (paragraph.length > 0) {
+              container.append(withInline('p', 'muted', paragraph.join(' ')));
+              paragraph = [];
+            }
+            if (!list) {
+              list = el('ul');
+              container.append(list);
+            }
+            list.append(withInline('li', 'muted', line.trim().slice(2)));
+          } else {
+            paragraph.push(line.trim());
+          }
+        }
+        flush();
+      }
+
+      function responseBlock(api, responses) {
+        const section = el('section');
+        section.append(el('h3', null, 'Documented responses'));
+        for (const [code, response] of Object.entries(responses || {})) {
+          const wrapper = el('div');
+          const heading = el('p');
+          heading.append(el('span', 'status', code), document.createTextNode(' — '));
+          inline(heading, response.description || '');
+          wrapper.append(heading);
+          const media = Object.values(response.content || {})[0];
+          if (media?.example !== undefined) {
+            wrapper.append(el('pre', null, json(media.example)));
+          } else if (media?.schema) {
+            wrapper.append(el('pre', null, json(example(media.schema, api))));
+          }
+          section.append(wrapper);
+        }
+        return section;
+      }
+
+      function tryIt(api, path, method, operation) {
+        const section = el('section', 'try');
+        section.append(el('h3', null, 'Try it'));
+
+        const params = [...(operation.parameters || [])];
+        if (params.length > 0) {
+          const table = el('table');
+          const head = el('tr');
+          head.append(el('th', null, 'Parameter'), el('th', null, 'In'), el('th', null, 'Value'));
+          table.append(head);
+          for (const parameter of params) {
+            const row = el('tr');
+            const input = el('input');
+            input.type = 'text';
+            input.placeholder = parameter.schema?.type || 'string';
+            input.dataset.name = parameter.name;
+            input.dataset.in = parameter.in;
+            const cell = el('td');
+            cell.append(input);
+            row.append(el('td', null, parameter.name), el('td', null, parameter.in), cell);
+            table.append(row);
+          }
+          section.append(table);
+        }
+
+        let bodyInput = null;
+        const media = Object.values(operation.requestBody?.content || {})[0];
+        if (media?.schema) {
+          section.append(el('h3', null, 'Request body (JSON)'));
+          bodyInput = el('textarea');
+          bodyInput.value = json(media.example !== undefined ? media.example : example(media.schema, api));
+          section.append(bodyInput);
+        }
+
+        const send = el('button', null, 'Send ' + method.toUpperCase() + ' ' + path);
+        const output = el('div');
+        send.addEventListener('click', async () => {
+          output.replaceChildren(el('p', 'muted', 'Sending…'));
+          let target = path;
+          const query = new URLSearchParams();
+          for (const input of section.querySelectorAll('input[data-name]')) {
+            if (!input.value) continue;
+            if (input.dataset.in === 'path') {
+              target = target.replace('{' + input.dataset.name + '}', encodeURIComponent(input.value));
+            } else if (input.dataset.in === 'query') {
+              query.set(input.dataset.name, input.value);
+            }
+          }
+          if ([...query].length > 0) target += '?' + query.toString();
+
+          const headers = {};
+          const token = state.token || tokenInput.value.trim();
+          if (token) headers.authorization = 'Bearer ' + token;
+          const init = { method: method.toUpperCase(), headers };
+          if (bodyInput && bodyInput.value.trim() && method !== 'get' && method !== 'head') {
+            headers['content-type'] = 'application/json';
+            init.body = bodyInput.value;
+          }
+          try {
+            const response = await fetch(target, init);
+            const text = await response.text();
+            const result = el('div');
+            result.append(el('p', 'status', response.status + ' ' + response.statusText));
+            let pretty = text;
+            try {
+              pretty = json(JSON.parse(text));
+            } catch {
+              /* not JSON: show the text as it came */
+            }
+            result.append(el('pre', null, pretty || '(empty body)'));
+            output.replaceChildren(result);
+          } catch (error) {
+            output.replaceChildren(el('p', 'error', 'Request failed: ' + error.message));
+          }
+        });
+        section.append(send, output);
+        return section;
+      }
+
+      function operationCard(api, entry) {
+        const details = el('details', 'operation');
+        details.dataset.search = (
+          entry.method +
+          ' ' +
+          entry.path +
+          ' ' +
+          (entry.operation.summary || '')
+        ).toLowerCase();
+        const summary = el('summary');
+        summary.append(
+          el('span', 'method ' + entry.method, entry.method),
+          el('span', 'path', entry.path),
+          el('span', null, entry.operation.summary || ''),
+        );
+        const access = accessLabel(entry.operation);
+        summary.append(el('span', 'access' + (access.public ? ' public' : ''), access.text));
+        details.append(summary);
+
+        const body = el('div', 'body');
+        if (entry.operation.description) body.append(withInline('p', null, entry.operation.description));
+        const roles = entry.operation['x-required-roles'];
+        if (Array.isArray(roles) && roles.length > 0) {
+          body.append(el('p', 'muted', 'Allowed roles: ' + roles.join(', ')));
+        }
+        body.append(responseBlock(api, entry.operation.responses));
+        body.append(tryIt(api, entry.path, entry.method, entry.operation));
+        details.append(body);
+        return details;
+      }
+
+      function render() {
+        const api = state.api;
+        app.replaceChildren();
+
+        const intro = el('section');
+        intro.append(el('h2', null, 'Overview'));
+        renderDescription(intro, api.info.description);
+        app.append(intro);
+
+        const list = operations(api);
+        for (const tag of [...new Set(list.map((entry) => entry.tag))]) {
+          const heading = el('h2', null, tag);
+          const described = api.tags?.find((entry) => entry.name === tag)?.description;
+          if (described) heading.append(el('span', 'muted', ' — ' + described));
+          app.append(heading);
+          for (const entry of list.filter((item) => item.tag === tag)) {
+            app.append(operationCard(api, entry));
+          }
+        }
+
+        filterInput.addEventListener('input', () => {
+          const needle = filterInput.value.trim().toLowerCase();
+          for (const card of app.querySelectorAll('.operation')) {
+            card.hidden = needle.length > 0 && !card.dataset.search.includes(needle);
+          }
+        });
+      }
+
+      fetch('/api/openapi.json')
+        .then((response) => {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.json();
+        })
+        .then((api) => {
+          state.api = api;
+          render();
+        })
+        .catch((error) => {
+          app.replaceChildren(el('p', 'error', 'Could not load /api/openapi.json: ' + error.message));
+        });
+    </script>
+  </body>
+</html>

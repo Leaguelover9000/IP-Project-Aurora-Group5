@@ -1,0 +1,653 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Aurora API",
+    "version": "2.0.0",
+    "summary": "The dental clinic's HTTP API, described by hand and kept true by a conformance test.",
+    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\".\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nThe ten wide route modules are not described here yet: appointments, records, patients, dentists, schedules, users, services, inventory, notifications and reports. The list lives in `src/openapi/undocumented.ts`, one entry per module with its mount prefix and route count, and the conformance test reads it. The test enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below. A mounted route outside that list must be documented, and a documented route must still be mounted — the test fails in both directions, and also fails when an entry no longer earns its place. Tickets 14 and 15 empty that list; this section then goes away with it.",
+    "license": {
+      "name": "ISC"
+    }
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "The instance serving this document"
+    }
+  ],
+  "tags": [
+    {
+      "name": "meta",
+      "description": "The API's own artifacts: the document and its reference page."
+    },
+    {
+      "name": "health",
+      "description": "One unauthenticated answer for a platform healthcheck and an operator."
+    },
+    {
+      "name": "auth",
+      "description": "Registration, login, and the signed-in user's own details."
+    }
+  ],
+  "paths": {
+    "/api/openapi.json": {
+      "get": {
+        "operationId": "getOpenapiDocument",
+        "tags": [
+          "meta"
+        ],
+        "summary": "This document",
+        "description": "The machine-readable OpenAPI document, exactly as it is committed. Public: a client author or a grader can read the contract without an account.",
+        "security": [],
+        "x-required-roles": [],
+        "responses": {
+          "200": {
+            "description": "The OpenAPI document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "An OpenAPI 3.1 document."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/docs": {
+      "get": {
+        "operationId": "getReferencePage",
+        "tags": [
+          "meta"
+        ],
+        "summary": "Interactive reference",
+        "description": "An HTML page that reads `/api/openapi.json` and renders it: every operation with its roles, parameters, request body and documented responses, plus a form that sends a real request with the token you paste in. Self-contained, so it works offline and needs no external host. Public.",
+        "security": [],
+        "x-required-roles": [],
+        "responses": {
+          "200": {
+            "description": "The reference page.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": [
+          "health"
+        ],
+        "summary": "Is the process able to serve?",
+        "description": "The one honest answer a platform healthcheck and an operator both read: the process answered (so it is alive), whether the database answers, and what each Integration is doing. Public by design, because a healthcheck arrives before anyone logs in and a database problem must not hide behind a login.\n\nA failing Integration is reported but never makes the answer unhealthy: a clinic with every calendar and email broken must still be able to book. Only the database decides the status code. The body never carries a value — no key, password, connection string, provider URL or calendar id, only states and booleans. The database check is bounded at two seconds, so a database that accepts a connection and then says nothing is reported as unreachable instead of hanging the healthcheck.",
+        "security": [],
+        "x-required-roles": [],
+        "responses": {
+          "200": {
+            "description": "The database answered: `status` is `ok`, `database.reachable` is `true`, and each Integration carries its three-way state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthReport"
+                },
+                "example": {
+                  "status": "ok",
+                  "uptimeSeconds": 3610,
+                  "database": {
+                    "reachable": true
+                  },
+                  "integrations": {
+                    "googleCalendar": "enabled",
+                    "baikal": "disabled",
+                    "email": "failing"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database did not answer within the bound: `status` is `unhealthy`, `database.reachable` is `false`, and every configured Integration is reported as `enabled` or `disabled` because failure evidence cannot be read without the database.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthReport"
+                },
+                "example": {
+                  "status": "unhealthy",
+                  "uptimeSeconds": 92,
+                  "database": {
+                    "reachable": false
+                  },
+                  "integrations": {
+                    "googleCalendar": "enabled",
+                    "baikal": "disabled",
+                    "email": "disabled"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "operationId": "register",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Create a patient account",
+        "description": "The only way an account is created without a token, and it always creates a `patient`: staff accounts are made by an admin through `POST /api/users`. Registering is not logging in; call `POST /api/auth/login` afterwards.",
+        "security": [],
+        "x-required-roles": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The account was created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisteredAccount"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The input failed validation: the name is blank, the email is not an email address, or the password is shorter than six characters.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That email address is already registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "operationId": "login",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange credentials for a token",
+        "description": "Returns the bearer token to send on every guarded request, together with the user it belongs to. The token carries exactly one role and, for a dentist, that dentist's `dentist_id`.",
+        "security": [],
+        "x-required-roles": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The token and the user it belongs to.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The email or the password is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong email or password. The two are not distinguished on purpose.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials are right but the account has been switched off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "operationId": "getMe",
+        "tags": [
+          "auth"
+        ],
+        "summary": "The signed-in user",
+        "description": "Reads the user row the token points at, so a role or name changed since the token was issued is visible. Any signed-in role may call it; it always describes the caller, never another user.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "The caller's own details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The token is valid but the user row no longer exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "updateMe",
+        "tags": [
+          "auth"
+        ],
+        "summary": "Change your own name and phone",
+        "description": "Updates the calling user's name and phone, and nothing else: role, email and active state are an admin's to change. Deliberately `PUT` even though the two fields are the only ones it accepts — the endpoint is unchanged from the existing API, and a client sends both.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The details were saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank or longer than 100 characters, or the phone is longer than 20.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "A token from `POST /api/auth/login`, sent as `Authorization: Bearer <token>`. HS256, eight-hour expiry, one role per token."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "description": "Every failure body has this shape. One key, a human sentence, no code and no details.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "Role": {
+        "type": "string",
+        "description": "The single role a user holds, and the only one their token carries.",
+        "enum": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ]
+      },
+      "IntegrationHealth": {
+        "type": "string",
+        "description": "`disabled`: the block is off, so nothing is attempted. `enabled`: the block is on and no recorded attempt has failed. `failing`: the block is on and the last recorded attempt failed — it clears when a retry succeeds, without anyone resetting a flag.",
+        "enum": [
+          "disabled",
+          "enabled",
+          "failing"
+        ]
+      },
+      "HealthReport": {
+        "type": "object",
+        "description": "Four fields, always all four. States and booleans only: never a key, a password, a connection string, a provider URL or a calendar id.",
+        "required": [
+          "status",
+          "uptimeSeconds",
+          "database",
+          "integrations"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "`ok` when the database answered, `unhealthy` when it did not. A failing Integration does not change this: the clinic must still be able to book.",
+            "enum": [
+              "ok",
+              "unhealthy"
+            ]
+          },
+          "uptimeSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Whole seconds since the process started."
+          },
+          "database": {
+            "type": "object",
+            "required": [
+              "reachable"
+            ],
+            "properties": {
+              "reachable": {
+                "type": "boolean",
+                "description": "Whether a `SELECT 1` was answered within two seconds."
+              }
+            }
+          },
+          "integrations": {
+            "type": "object",
+            "description": "One state per Integration, always all three.",
+            "required": [
+              "googleCalendar",
+              "baikal",
+              "email"
+            ],
+            "properties": {
+              "googleCalendar": {
+                "$ref": "#/components/schemas/IntegrationHealth"
+              },
+              "baikal": {
+                "$ref": "#/components/schemas/IntegrationHealth"
+              },
+              "email": {
+                "$ref": "#/components/schemas/IntegrationHealth"
+              }
+            }
+          }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "email",
+          "password"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The patient's full name."
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "description": "Used to log in; unique across the clinic."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional contact number."
+          }
+        }
+      },
+      "RegisteredAccount": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "message"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginResponse": {
+        "type": "object",
+        "required": [
+          "token",
+          "user"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The bearer token. Valid for eight hours."
+          },
+          "user": {
+            "type": "object",
+            "required": [
+              "user_id",
+              "name",
+              "role",
+              "dentist_id",
+              "email"
+            ],
+            "properties": {
+              "user_id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "role": {
+                "$ref": "#/components/schemas/Role"
+              },
+              "dentist_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "The dentist row this user is, for the `dentist` role; `null` for every other role."
+              },
+              "email": {
+                "type": "string",
+                "format": "email"
+              }
+            }
+          }
+        }
+      },
+      "MeResponse": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "name",
+          "email",
+          "phone",
+          "role",
+          "dentist_id"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "dentist_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateMeRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 20,
+            "description": "Send an empty string or `null` to clear the phone number."
+          }
+        }
+      },
+      "Message": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
