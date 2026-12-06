@@ -14,10 +14,11 @@
 //   failing   the block is on, and the last recorded attempt failed
 //
 // The evidence for `failing` is the record the attempt itself wrote: a Provider State row with
-// state 'failed'. An attempt moves its own row, so a retry that succeeded clears the failure without
+// state 'failed' for a calendar, a Delivery row with outcome 'failed' for email. Those records are
+// per command, and a retry writes again — so the state clears when the retry succeeds, without
 // anyone resetting a flag, and an outage three weeks ago that was never retried still shows.
 import { Router } from 'express';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { config, INTEGRATION_NAMES, type IntegrationName } from '../config.ts';
 import { db, pool } from '../db/index.ts';
 import { providerStates } from '../db/schema.ts';
@@ -35,10 +36,8 @@ const DATABASE_CHECK_TIMEOUT_MS = 2000;
 export type IntegrationHealth = 'disabled' | 'enabled' | 'failing';
 
 /**
- * The Calendar Binding's name, as Provider State records it, for each calendar Integration. Email is
- * absent on purpose: it reports its configured state only for now. Ticket 10 adds Delivery records,
- * and "enabled but the last delivery failed" is read from those in exactly the place below where the
- * calendar evidence is read.
+ * The Calendar Binding's name, as Provider State records it, for each calendar Integration. Email has
+ * no provider name: its evidence is a Delivery row, and it is read by failedEmailAttempt() below.
  */
 const CALENDAR_PROVIDER: Partial<Record<IntegrationName, string>> = {
   googleCalendar: 'google',
@@ -73,19 +72,46 @@ async function databaseAnswers(): Promise<boolean> {
   }
 }
 
-/** The provider names whose last recorded attempt failed. Read only when the database answered. */
-async function failingProviders(): Promise<Set<string>> {
+/** The calendar provider names whose last recorded attempt failed. Read only when the database answered. */
+async function failingCalendarProviders(): Promise<Set<string>> {
   const names = Object.values(CALENDAR_PROVIDER).filter((name): name is string => name !== undefined);
+  const rows = await db
+    .selectDistinct({ provider: providerStates.provider })
+    .from(providerStates)
+    .where(and(eq(providerStates.state, 'failed'), inArray(providerStates.provider, names)));
+  return new Set(rows.map((row) => row.provider));
+}
+
+/**
+ * Whether the last email attempt for some message failed. A Delivery row is one attempt, so "the last
+ * attempt" is the newest row for that (appointment, kind): the same rule as Provider State, applied
+ * to a record that appends instead of moving, and it clears the same way — by the retry succeeding.
+ */
+async function failedEmailAttempt(): Promise<boolean> {
+  const { rows } = await db.execute<{ outcome: string }>(sql`
+    SELECT DISTINCT ON (appointment_id, kind) outcome
+      FROM deliveries
+     ORDER BY appointment_id, kind, delivery_id DESC
+  `);
+  return rows.some((row) => row.outcome === 'failed');
+}
+
+/**
+ * Which Integrations are failing, from the records their own attempts left behind. A record that
+ * cannot be read is not turned into an answer: the endpoint reports the configured states instead of
+ * failing with a 500, because "enabled" is more honest than no answer at all.
+ */
+async function failingIntegrations(): Promise<Set<IntegrationName>> {
   try {
-    const rows = await db
-      .selectDistinct({ provider: providerStates.provider })
-      .from(providerStates)
-      .where(and(eq(providerStates.state, 'failed'), inArray(providerStates.provider, names)));
-    return new Set(rows.map((row) => row.provider));
+    const failing = new Set<IntegrationName>();
+    for (const provider of await failingCalendarProviders()) {
+      const name = INTEGRATION_NAMES.find((integration) => CALENDAR_PROVIDER[integration] === provider);
+      if (name) failing.add(name);
+    }
+    if (await failedEmailAttempt()) failing.add('email');
+    return failing;
   } catch (error) {
-    // The database answered a moment ago and did not answer this: report the configured states
-    // rather than turning the endpoint into a 500. An honest "enabled" beats no answer at all.
-    console.error('Health: could not read the recorded Provider State:', error);
+    console.error('Health: could not read the recorded attempts:', error);
     return new Set();
   }
 }
@@ -94,14 +120,12 @@ async function failingProviders(): Promise<Set<string>> {
 // Public: no auth middleware by design, so a platform healthcheck can reach it.
 router.get('/', async (_req, res) => {
   const reachable = await databaseAnswers();
-  const failing = reachable ? await failingProviders() : new Set<string>();
+  const failing = reachable ? await failingIntegrations() : new Set<IntegrationName>();
 
   const integrations = Object.fromEntries(
     INTEGRATION_NAMES.map((name) => {
-      const configured = config.integrations[name];
-      const provider = CALENDAR_PROVIDER[name];
       const state: IntegrationHealth =
-        configured === 'disabled' ? 'disabled' : provider && failing.has(provider) ? 'failing' : 'enabled';
+        config.integrations[name] === 'disabled' ? 'disabled' : failing.has(name) ? 'failing' : 'enabled';
       return [name, state];
     }),
   ) as Record<IntegrationName, IntegrationHealth>;
