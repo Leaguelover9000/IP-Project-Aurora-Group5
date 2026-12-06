@@ -277,6 +277,29 @@ test('a value that is not a whole number is refused, naming the variable', () =>
   assert.match(interval.message, /REMINDER_INTERVAL_MINUTES/);
 });
 
+test('the reminder cadence may be a fraction, down to the documented floor', () => {
+  // Six seconds: what lets an end-to-end stack exercise the reminder path in seconds, through
+  // configuration, with no test-only trigger in the process.
+  assert.equal(loadConfig({ ...DEVELOPMENT, REMINDER_INTERVAL_MINUTES: '0.1' }).reminderIntervalMinutes, 0.1);
+  assert.equal(loadConfig({ ...DEVELOPMENT, REMINDER_INTERVAL_MINUTES: '0.05' }).reminderIntervalMinutes, 0.05);
+
+  // Whole minutes are unchanged, and so is the default.
+  assert.equal(loadConfig({ ...DEVELOPMENT, REMINDER_INTERVAL_MINUTES: '15' }).reminderIntervalMinutes, 15);
+  assert.equal(loadConfig(DEVELOPMENT).reminderIntervalMinutes, 15);
+
+  // Below the floor, or not a number at all: refused, never quietly rounded to something else.
+  for (const raw of ['0', '0.04', '-1', 'soon']) {
+    const error = refusal({ ...DEVELOPMENT, REMINDER_INTERVAL_MINUTES: raw });
+    assert.match(error.message, /REMINDER_INTERVAL_MINUTES/);
+    assert.match(error.message, /0\.05/);
+  }
+
+  // The lookahead window stays a whole number of hours: it is a window, not a cadence.
+  const hours = refusal({ ...DEVELOPMENT, REMINDER_LOOKAHEAD_HOURS: '0.5' });
+  assert.match(hours.message, /REMINDER_LOOKAHEAD_HOURS/);
+  assert.match(hours.message, /whole number/);
+});
+
 test('the boot summary names every Integration with its state', () => {
   const summary = formatIntegrationSummary(loadConfig({ ...DEVELOPMENT, ...GOOGLE, ...EMAIL }));
 

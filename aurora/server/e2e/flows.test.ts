@@ -409,9 +409,10 @@ test('the reminder job delivers once and a second run adds nothing', async () =>
     assertions.push('the reminder is rendered in the app, under the notification bell');
 
     // ---- a second run of the job adds nothing ---------------------------------------------
-    // The server's interval is one minute, so waiting past one means the job has run again since the
-    // reminder was delivered. Nothing else triggers it: this is the process's own schedule.
-    await delay((REMINDER_INTERVAL_MINUTES + 0.5) * 60 * 1000);
+    // The server's interval is six seconds (0.1 minutes), so waiting two of them means the job has run
+    // again since the reminder was delivered — twice, in fact. Nothing else triggers it: this is the
+    // process's own schedule.
+    await delay(2 * REMINDER_INTERVAL_MINUTES * 60 * 1000);
     const afterSecondRun = await stack.query(
       `SELECT kind, recipient, outcome, provider_message_id FROM deliveries
         WHERE appointment_id = $1 AND kind = 'reminder' ORDER BY delivery_id`,

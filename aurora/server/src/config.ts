@@ -36,6 +36,16 @@ export const DEFAULT_PORT = 3000;
 export const DEFAULT_REMINDER_INTERVAL_MINUTES = 15;
 export const DEFAULT_REMINDER_LOOKAHEAD_HOURS = 24;
 
+/**
+ * The shortest reminder cadence accepted, in minutes: three seconds.
+ *
+ * The interval is a number of minutes, not a whole one, because the specification asks that an
+ * end-to-end stack be able to exercise the reminder path in seconds through configuration rather than
+ * through a test-only trigger. This is the floor for that: below it the job is not a cadence any more,
+ * it is a loop, and a deployment that set one by accident would hammer the database and the provider.
+ */
+export const MIN_REMINDER_INTERVAL_MINUTES = 0.05;
+
 /** An environment map: process.env, or any object shaped like it. */
 export type Env = Record<string, string | undefined>;
 
@@ -137,19 +147,39 @@ function integrationState(env: Env, name: IntegrationName): IntegrationState {
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 
 /**
- * The credential rule: a CalDAV URL is https, or it is plaintext to the same machine. Anything else
- * would put the calendar password on the wire in the clear, which the spec makes a startup error
- * rather than a warning at request time.
+ * What a URL setting says about itself, for the two places the rule has to word its refusal: the two
+ * values differ in where a good address comes from and in what the credential is, nothing else.
  */
-function checkCalendarUrl(variable: string, raw: string): void {
+interface CredentialUrlLabels {
+  /** The advice after "is not a URL": where a valid value comes from and what one looks like. */
+  readonly advice: string;
+  /** What the request carries, e.g. "the calendar credential", in the plaintext refusal. */
+  readonly secret: string;
+}
+
+const CALENDAR_URL: CredentialUrlLabels = {
+  advice: 'Give the address of the CalDAV server, for example https://dav.example/dav.php.',
+  secret: 'the calendar credential',
+};
+
+const EMAIL_ENDPOINT_URL: CredentialUrlLabels = {
+  advice: `Give the address the email adapter posts to, for example ${DEFAULT_RESEND_BASE_URL}, or leave it empty for that default.`,
+  secret: 'the API key',
+};
+
+/**
+ * The credential rule, shared by the two URLs that carry one: https, or plaintext only to the same
+ * machine. Anything else would put a password or an API key on the wire in the clear, which the spec
+ * makes a startup error rather than a warning at request time. The caller has already trimmed the
+ * value and decided it is not blank; each caller keeps the spelling it wants to store, so nothing here
+ * returns a normalised URL for one of them to accidentally save.
+ */
+function checkCredentialUrl(variable: string, raw: string, labels: CredentialUrlLabels): void {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new ConfigError(
-      `${variable} is not a URL: "${raw}". Give the address of the CalDAV server, ` +
-        'for example https://dav.example/dav.php.',
-    );
+    throw new ConfigError(`${variable} is not a URL: "${raw}". ${labels.advice}`);
   }
 
   if (url.protocol === 'https:') return;
@@ -162,8 +192,8 @@ function checkCalendarUrl(variable: string, raw: string): void {
   if (LOOPBACK_HOSTS.has(host)) return;
 
   throw new ConfigError(
-    `${variable} is plaintext http://${url.host}: the calendar credential must not travel unencrypted. ` +
-      'Use an https:// URL. Plain http:// is accepted only for a loopback host (localhost, 127.0.0.1, ::1), ' +
+    `${variable} is plaintext http://${url.host}: ${labels.secret} must not travel unencrypted. ` +
+      'Use an https:// URL, or a plaintext http:// only to a loopback host (localhost, 127.0.0.1, ::1), ' +
       'where there is no network between the process and the server.',
   );
 }
@@ -176,29 +206,10 @@ function checkCalendarUrl(variable: string, raw: string): void {
 function resolveResendBaseUrl(env: Env): string {
   const raw = value(env, 'RESEND_BASE_URL').replace(/\/+$/, '');
   if (raw === '') return DEFAULT_RESEND_BASE_URL;
-
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new ConfigError(
-      `RESEND_BASE_URL is not a URL: "${raw}". Give the address the email adapter posts to, ` +
-        `for example ${DEFAULT_RESEND_BASE_URL}, or leave it empty for that default.`,
-    );
-  }
-
-  if (url.protocol === 'https:') return raw;
-  if (url.protocol !== 'http:') {
-    throw new ConfigError(`RESEND_BASE_URL must be an http or https URL, but its scheme is "${url.protocol}".`);
-  }
-
-  const host = url.hostname.replace(/^\[(.+)\]$/, '$1').toLowerCase();
-  if (LOOPBACK_HOSTS.has(host)) return raw;
-
-  throw new ConfigError(
-    `RESEND_BASE_URL is plaintext http://${url.host}: the API key must not travel unencrypted. ` +
-      'Use an https:// URL, or a loopback host (localhost, 127.0.0.1, ::1) for a local stack.',
-  );
+  checkCredentialUrl('RESEND_BASE_URL', raw, EMAIL_ENDPOINT_URL);
+  // The override is stored as it was written (minus trailing slashes), never as a normalised URL, so
+  // the endpoint a stub is pointed at is the one the operator typed.
+  return raw;
 }
 
 // Node happily accepts a typo'd timezone and silently uses the host zone, so the only way to know
@@ -218,6 +229,25 @@ function wholeNumber(env: Env, variable: string, fallback: number): number {
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < 1) {
     throw new ConfigError(`${variable} must be a whole number of 1 or more, but it is "${raw}".`);
+  }
+  return parsed;
+}
+
+/**
+ * A cadence in minutes, which may be a fraction: 0.1 is six seconds. Whole minutes keep behaving exactly
+ * as they did (15 is fifteen minutes), and the floor is the one documented bound — a value below it, or
+ * one that is not a number at all, is refused rather than quietly rounded to something else.
+ */
+function cadenceInMinutes(env: Env, variable: string, fallback: number): number {
+  if (isBlank(env, variable)) return fallback;
+  const raw = value(env, variable);
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < MIN_REMINDER_INTERVAL_MINUTES) {
+    throw new ConfigError(
+      `${variable} must be a number of minutes of at least ${MIN_REMINDER_INTERVAL_MINUTES} ` +
+        `(three seconds), but it is "${raw}". Use a whole number of minutes for a deployment, and a ` +
+        'fraction such as 0.1 (six seconds) for a local stack.',
+    );
   }
   return parsed;
 }
@@ -251,7 +281,7 @@ export function loadConfig(env: Env): Config {
   }
 
   // A calendar credential over plaintext is a configuration error, not a warning at request time.
-  if (integrations.baikal === 'enabled') checkCalendarUrl('BAIKAL_URL', value(env, 'BAIKAL_URL'));
+  if (integrations.baikal === 'enabled') checkCredentialUrl('BAIKAL_URL', value(env, 'BAIKAL_URL'), CALENDAR_URL);
 
   const clinicTimezone = isBlank(env, 'CLINIC_TIMEZONE') ? DEFAULT_CLINIC_TIMEZONE : value(env, 'CLINIC_TIMEZONE');
   if (!isValidTimeZone(clinicTimezone)) {
@@ -281,7 +311,7 @@ export function loadConfig(env: Env): Config {
     // Only reached when the email Integration is disabled: an enabled one must set the sender.
     emailFrom: isBlank(env, 'EMAIL_FROM') ? DEFAULT_EMAIL_FROM : value(env, 'EMAIL_FROM'),
     resendBaseUrl: resolveResendBaseUrl(env),
-    reminderIntervalMinutes: wholeNumber(env, 'REMINDER_INTERVAL_MINUTES', DEFAULT_REMINDER_INTERVAL_MINUTES),
+    reminderIntervalMinutes: cadenceInMinutes(env, 'REMINDER_INTERVAL_MINUTES', DEFAULT_REMINDER_INTERVAL_MINUTES),
     reminderLookaheadHours: wholeNumber(env, 'REMINDER_LOOKAHEAD_HOURS', DEFAULT_REMINDER_LOOKAHEAD_HOURS),
     integrations,
   };

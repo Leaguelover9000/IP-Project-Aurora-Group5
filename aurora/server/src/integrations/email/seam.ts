@@ -1,6 +1,7 @@
-// The email seam: one command over the email Integration.
+// The email seam: one command over the email Integration, and the one retry it owes.
 //
 //   await email.deliver({ kind, facts, recipientIds });
+//   await email.retryFailedConfirmation(facts);   // the lifecycle hook: a confirmation that failed
 //
 // Callers state which patient-facing moment happened and which users should hear about it. The seam
 // looks up their addresses, builds one body per kind (plain text and HTML from the same facts), hands
@@ -12,15 +13,33 @@
 //   * with the Integration disabled there is no transport, so nothing is attempted and no Delivery row
 //     is written. The switch is the Integration's state — never the truthiness of EMAIL_FROM, which
 //     always has a default.
+//
+// The retry is targeted by construction rather than by the caller's good behaviour: it reads the
+// recorded attempts and re-asks only the recipients whose latest attempt of that one kind for that one
+// appointment failed. Every attempt — first or retried — is a new Delivery row, because a Delivery is
+// one attempt: the old row keeps the reason it failed, and the newest row is the answer to "did this
+// patient get it in the end?" (health.ts reads exactly that).
 import { asc, inArray } from 'drizzle-orm';
 import { config } from '../../config.ts';
 import { db } from '../../db/index.ts';
 import { users } from '../../db/schema.ts';
 import type { EmailableKind } from './allowlist.ts';
-import { buildEmail, type EmailFacts } from './bodies.ts';
-import { finishDelivery, startDelivery } from './deliveries.ts';
+import { buildEmail, type EmailBody, type EmailFacts } from './bodies.ts';
+import { failedDeliveries, finishDelivery, startDelivery } from './deliveries.ts';
 import { resendTransport } from './resend.ts';
 import type { EmailTransport } from './transport.ts';
+
+/**
+ * How long one `deliver` — or one retry — may spend handing messages to the provider, across every
+ * recipient of that call.
+ *
+ * It is the email half of a request's external work, and it matches the calendar fan-out's budget
+ * (EXTERNAL_WORK_BUDGET_MS, integrations/calendar/seam.ts): the two halves run together, so a booking
+ * or a cancellation waits for the slower one instead of their sum, and neither one may be the unbounded
+ * one. One send is bounded tighter than this (SEND_TIMEOUT_MS, resend.ts), so the budget only comes into
+ * play when one event is addressed to several people.
+ */
+export const EMAIL_WORK_BUDGET_MS = 3_000;
 
 export interface EmailDeliveryRequest {
   kind: EmailableKind;
@@ -31,10 +50,29 @@ export interface EmailDeliveryRequest {
 
 export interface EmailSeam {
   deliver(request: EmailDeliveryRequest): Promise<void>;
+  /**
+   * Re-attempt the booking confirmations that failed for this appointment. Called on the lifecycle
+   * change that keeps the appointment going ahead, beside the calendar retry, and just as narrow.
+   */
+  retryFailedConfirmation(facts: EmailFacts): Promise<void>;
 }
 
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Resolves true when the work settles inside the bound, false when the bound is reached first. */
+async function settlesWithin(work: Promise<void>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const bound = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+    timer.unref(); // a bound that is never reached must not keep the process alive
+  });
+  try {
+    return await Promise.race([work.then(() => true), bound]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The transport configuration describes, or null when the Integration is disabled. */
@@ -65,6 +103,36 @@ async function recipientEmails(ids: readonly number[]): Promise<{ user_id: numbe
 }
 
 /**
+ * One attempt: the row is opened before the message is handed over, and closed with what the provider
+ * did. The provider's answer decides the outcome; closing the row is not part of the attempt, so a
+ * database problem here is not mistaken for a refused message.
+ */
+async function attemptDelivery(
+  transport: EmailTransport,
+  attempt: { appointmentId: number; kind: string; userId: number; recipient: string },
+  body: EmailBody,
+): Promise<void> {
+  const deliveryId = await startDelivery({
+    appointmentId: attempt.appointmentId,
+    userId: attempt.userId,
+    recipient: attempt.recipient,
+    kind: attempt.kind,
+  });
+
+  let messageId: string | null = null;
+  let failure: string | null = null;
+  try {
+    messageId = (await transport.send({ to: attempt.recipient, ...body })).messageId;
+  } catch (error) {
+    failure = reason(error);
+  }
+  await finishDelivery(
+    deliveryId,
+    failure === null ? { outcome: 'sent', providerMessageId: messageId } : { outcome: 'failed', failureReason: failure },
+  );
+}
+
+/**
  * Hands one message per recipient to the provider and records one Delivery per attempt. Never throws:
  * whatever goes wrong is logged, and the caller's operation has already committed.
  */
@@ -74,25 +142,30 @@ export async function deliver(request: EmailDeliveryRequest): Promise<void> {
 
   try {
     const body = buildEmail(request.kind, request.facts);
-    for (const person of await recipientEmails(request.recipientIds)) {
-      const deliveryId = await startDelivery({
-        appointmentId: request.facts.appointmentId,
-        userId: person.user_id,
-        recipient: person.email,
-        kind: request.kind,
-      });
-      // The provider's answer decides the outcome; closing the row is not part of the attempt, so a
-      // database problem here is not mistaken for a refused message.
-      let messageId: string | null = null;
-      let failure: string | null = null;
-      try {
-        messageId = (await transport.send({ to: person.email, ...body })).messageId;
-      } catch (error) {
-        failure = reason(error);
-      }
-      await finishDelivery(
-        deliveryId,
-        failure === null ? { outcome: 'sent', providerMessageId: messageId } : { outcome: 'failed', failureReason: failure },
+    // Every attempt of this call, inside one budget: the caller waits for the budget at most, whatever
+    // the provider does. An attempt the budget outlasts is not lost — its Delivery row is already
+    // written, and the transport's own bound ends it.
+    const finished = await settlesWithin(
+      (async () => {
+        for (const person of await recipientEmails(request.recipientIds)) {
+          await attemptDelivery(
+            transport,
+            {
+              appointmentId: request.facts.appointmentId,
+              kind: request.kind,
+              userId: person.user_id,
+              recipient: person.email,
+            },
+            body,
+          );
+        }
+      })(),
+      EMAIL_WORK_BUDGET_MS,
+    );
+    if (!finished) {
+      console.warn(
+        `Email (${transport.name}): no answer within ${EMAIL_WORK_BUDGET_MS}ms; ` +
+          'the attempt is recorded and nothing waits for it.',
       );
     }
   } catch (error) {
@@ -102,5 +175,61 @@ export async function deliver(request: EmailDeliveryRequest): Promise<void> {
   }
 }
 
+/**
+ * Re-attempts the booking confirmations that failed for one appointment — the retry a transient
+ * provider refusal is owed, and only that.
+ *
+ * A booking that could not reach the provider is not the end of the story: the appointment is still
+ * going ahead, and the patient was never told. The lifecycle change that keeps it going ahead is the
+ * next moment the confirmation is still owed, so that hook re-asks — exactly the hook that re-issues a
+ * calendar create that is still due.
+ *
+ * Only `booking-confirmation` is retried, on purpose. A reminder is claimed at most once by design (a
+ * duplicate reminder is something the patient sees, while a missed one is not), and a cancellation is
+ * the end of the appointment rather than a moment it can still owe something. Both keep the failed
+ * Delivery row as their record.
+ *
+ * Each re-attempt is a new Delivery row, the old one keeps its reason, the whole thing runs inside the
+ * same budget as the first attempt, and nothing here throws: the status change has already committed.
+ */
+export async function retryFailedConfirmation(facts: EmailFacts): Promise<void> {
+  const transport = activeTransport;
+  if (!transport) return;
+
+  try {
+    const failed = await failedDeliveries(facts.appointmentId, 'booking-confirmation');
+    // Nothing failed (already delivered) or nothing was ever attempted (the Integration was off):
+    // both mean no confirmation is owed, and a blanket resend is exactly what this must not do.
+    if (failed.length === 0) return;
+
+    const body = buildEmail('booking-confirmation', facts);
+    const finished = await settlesWithin(
+      (async () => {
+        for (const person of failed) {
+          await attemptDelivery(
+            transport,
+            {
+              appointmentId: facts.appointmentId,
+              kind: 'booking-confirmation',
+              userId: person.userId,
+              recipient: person.recipient,
+            },
+            body,
+          );
+        }
+      })(),
+      EMAIL_WORK_BUDGET_MS,
+    );
+    if (!finished) {
+      console.warn(
+        `Email (${transport.name}): the retry did not answer within ${EMAIL_WORK_BUDGET_MS}ms; ` +
+          'the attempt is recorded and nothing waits for it.',
+      );
+    }
+  } catch (error) {
+    console.error(`Email (${transport.name}): could not record the retried delivery:`, error);
+  }
+}
+
 /** The process-wide email Integration. */
-export const email: EmailSeam = { deliver };
+export const email: EmailSeam = { deliver, retryFailedConfirmation };

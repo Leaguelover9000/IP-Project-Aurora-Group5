@@ -141,6 +141,17 @@ function quoteEtag(raw: string): string {
   return raw.startsWith('"') || raw.startsWith('W/') ? raw : `"${raw}"`;
 }
 
+/**
+ * The ETag a write's own response reported, as an If-Match value — or null when it reported none that
+ * can be used. A header can be absent, blank, or unquoted (a server, or a proxy in front of one, is free
+ * to send any of the three), and all three mean the same thing here: this response did not say what
+ * identity the object now has.
+ */
+function usableEtag(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? '').trim();
+  return trimmed === '' ? null : quoteEtag(trimmed);
+}
+
 /** What went wrong, in a form an operator can act on — and never the credential. */
 function refusal(method: string, path: string, response: CalDavResponse): Error {
   const detail = response.body.replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -189,6 +200,24 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
     return quoteEtag(etag);
   }
 
+  /**
+   * The identity a write just produced: the resource path, and the ETag the server reports for it.
+   *
+   * The write's own response is preferred, but it is not always usable — a server, or a proxy in front
+   * of one, may answer with no ETag header, a blank one, or an unquoted one — so an unusable ETag is not
+   * a failure: the object exists, and one PROPFIND asks it what its identity is. Only when that re-read
+   * produces no ETag either does the write fail, because recording `failed` for an object that does
+   * exist is how an event gets stranded: the next removal settles the row to `deleted` without ever
+   * asking the provider to delete anything.
+   */
+  async function writtenIdentity(path: string, response: CalDavResponse): Promise<string> {
+    const etag = usableEtag(response.etag) ?? (await readEtag(path));
+    if (!etag) {
+      throw new Error(`Baikal accepted ${path} (PUT ${response.status}) but reported no ETag for it.`);
+    }
+    return encodeIdentity({ path, etag });
+  }
+
   /** A `PUT` guarded by an ETag, with one re-read-and-retry when the server calls that ETag stale. */
   async function putGuarded(url: string, path: string, etag: string, body: string): Promise<CalDavResponse> {
     const first = await send({
@@ -233,11 +262,7 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
         body,
       });
 
-      if (isSuccess(created.status)) {
-        const etag = created.etag ?? (await readEtag(path));
-        if (!etag) throw new Error(`Baikal accepted ${path} but reported no ETag for it.`);
-        return encodeIdentity({ path, etag });
-      }
+      if (isSuccess(created.status)) return await writtenIdentity(path, created);
       if (created.status !== 412) throw refusal('PUT', path, created);
 
       // 412 on "must not already exist": this appointment already has its object, so this run is a
@@ -246,10 +271,7 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
       if (existing === null) {
         throw new Error(`Baikal refused ${path} as already existing, then reported it missing.`);
       }
-      const updated = await putGuarded(url, path, existing, body);
-      const etag = updated.etag ?? (await readEtag(path));
-      if (!etag) throw new Error(`Baikal updated ${path} but reported no ETag for it.`);
-      return encodeIdentity({ path, etag });
+      return await writtenIdentity(path, await putGuarded(url, path, existing, body));
     },
 
     async remove(identity: string): Promise<void> {

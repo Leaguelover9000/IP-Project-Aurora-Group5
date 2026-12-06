@@ -37,24 +37,26 @@ sequenceDiagram
     Note over A,DB: commit — the appointment exists now, whatever happens below
 
     A->>S: booked(facts)
-    par per provider, 2000 ms each
+    par the two halves run together
+        Note over A,S: the calendar fan-out
         S->>G: create the event
         G-->>S: event id, or a refusal
-    and
         S->>B: PUT the .ics object, If-None-Match
         B-->>S: path and ETag, or a refusal
+    and
+        Note over A,R: the notifications, and the email
+        A->>N: notify the dentist, kind booking-notice
+        N->>DB: INSERT the notification — in-app only
+        A->>N: notify the patient, kind booking-confirmation
+        N->>DB: INSERT the notification
+        N->>R: allowlisted, so the same event also emails
+        R-->>N: message id, or the reason it refused
+        N->>DB: deliveries — sent or failed
     end
-    Note over S: the whole fan-out is bounded at 3000 ms<br/>a provider never reached is recorded pending, not failed
+    Note over S: per provider 2000 ms, the whole fan-out 3000 ms<br/>a provider never reached is recorded pending, not failed
     S->>DB: provider_states — created, failed, or pending
     Note over S: nothing here throws<br/>a calendar cannot undo the booking
-
-    A->>N: notify the dentist, kind booking-notice
-    N->>DB: INSERT the notification — in-app only
-    A->>N: notify the patient, kind booking-confirmation
-    N->>DB: INSERT the notification
-    N->>R: allowlisted, so the same event also emails
-    R-->>N: message id, or the reason it refused
-    N->>DB: deliveries — sent or failed
+    Note over A,R: one email call is bounded at 3000 ms, one send at 2000 ms<br/>the booking waits for the slower half, not for the sum
     A-->>U: 201, appointment_id, status Pending
 ```
 
@@ -63,13 +65,24 @@ that is down, slow or refusing cannot cost the clinic a booking — the response
 is a `failed` Provider State row that the next lifecycle touch retries. For a create that touch is the next
 status change that keeps the appointment going ahead (`Pending` → `Confirmed` or `Checked In`), and it re-asks
 only the providers whose row is still due, so a calendar that did get the event is not asked again. A failed
-removal is retried the same way, by the next removal. And the patient's confirmation is one event on the
-chokepoint: `notify()` writes the in-app row for every kind and only then decides, from the allowlist, whether
-that same event also reaches an inbox.
+removal is retried the same way, by the next removal. The calendar fan-out and the notifications run
+*concurrently*, each inside its own bound, so what the patient waits for is the slower half rather than the two
+added together — which is why a mailbox that hangs costs the booking a bounded few seconds and never the sum of
+every provider's timeout. And the patient's confirmation is one event on the chokepoint: `notify()` writes the
+in-app row for every kind and only then decides, from the allowlist, whether that same event also reaches an
+inbox.
+
+The same lifecycle touch that retries a due calendar create also re-attempts a booking confirmation that
+failed: the appointment is still going ahead and the patient was never told. It is targeted the same way — only
+a failed confirmation for that appointment, as a *new* Delivery row (a Delivery is one attempt; the failed row
+keeps its reason) — so a provider blip costs one confirmation, not a permanent one, and nothing is ever resent
+in bulk. Reminders and cancellations are deliberately not retried: the reminder is claimed at most once, and a
+cancellation is the appointment's end.
 
 ## 2. The reminder job
 
-A timer inside the process, running every `REMINDER_INTERVAL_MINUTES` (default 15) and looking
+A timer inside the process, running every `REMINDER_INTERVAL_MINUTES` (default 15; a fraction such as `0.1` —
+six seconds — is allowed down to `0.05`, so a local stack can exercise this path in seconds) and looking
 `REMINDER_LOOKAHEAD_HOURS` ahead (default 24). The row is *claimed* before anything is delivered, which is what
 makes "reminded exactly once" true across a restart, an overlapping run or a second process.
 
@@ -183,6 +196,7 @@ sequenceDiagram
 
     Note over S,DB: a removal that failed is still due — the next removal re-attempts it with the identity kept
     Note over S,DB: bounds — 2000 ms per provider, 3000 ms for the fan-out<br/>a provider the budget never reached is pending: due, and not blamed
+    Note over H,DB: the same touch also re-attempts a failed booking-confirmation,<br/>in parallel with the create retry and inside the same order of bound
 ```
 
 Four details this diagram is here to make visible:
@@ -204,5 +218,7 @@ Four details this diagram is here to make visible:
 
 Where all this becomes visible to a person: `GET /api/appointments/:id/providers` returns each provider's
 state, identity and last error for one appointment (a missing row means "never attempted", which is normal),
-and `/api/health` reports an Integration as `failing` when the records show it, `enabled` when it is on and
+`GET /api/appointments/:id/deliveries` returns every email attempt for that appointment with its outcome and the
+reason it failed (a missing row means nothing was attempted, which is normal while email is off), and
+`/api/health` reports an Integration as `failing` when the records show it, `enabled` when it is on and
 nothing has failed, and `disabled` when its configuration block is empty.

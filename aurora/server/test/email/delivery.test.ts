@@ -9,16 +9,28 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { useTestApi } from '../harness.ts';
 import { fakeEmailTransport } from '../support/fake-email.ts';
+import { fakeProvider } from '../support/fake-provider.ts';
 import { bearer, seedAppointment, seedClinic, SLOT_DATE, type Clinic } from '../support/clinic.ts';
 
 const api = await useTestApi();
-const { useEmailTransport, configuredTransport } = await import('../../src/integrations/email/seam.ts');
+const { useEmailTransport, configuredTransport, EMAIL_WORK_BUDGET_MS } = await import(
+  '../../src/integrations/email/seam.ts'
+);
+const { useCalendarProviders, EXTERNAL_WORK_BUDGET_MS, PROVIDER_ATTEMPT_TIMEOUT_MS } = await import(
+  '../../src/integrations/calendar/seam.ts'
+);
 const { CLINIC_NAME } = await import('../../src/integrations/email/bodies.ts');
 const { notify, NOTIFICATION_KINDS } = await import('../../src/notify.ts');
 const { config, DEFAULT_EMAIL_FROM } = await import('../../src/config.ts');
 
 // Email is off by default in a test, exactly as it is when the Integration is not configured.
 beforeEach(() => useEmailTransport(null));
+
+// Each test states its own calendar set; the default is what configuration gives in tests: none.
+beforeEach(() => useCalendarProviders([]));
+
+// Slack for the database round trips around a bound, never for the bound itself.
+const BOUND_SLACK_MS = 1_000;
 
 interface DeliveryRow {
   user_id: number;
@@ -373,4 +385,185 @@ test('no email body carries clinical text, even for a patient with a full record
     assert.ok(message.text.includes('Teeth Cleaning'));
     assert.ok(message.text.includes('1 June 2099'));
   }
+});
+
+// --- the retry a failed confirmation is owed ----------------------------------------------------
+//
+// A Delivery is one attempt, so a retry is a new row and the failed row keeps its reason. The hook is
+// the lifecycle change that keeps the appointment going ahead — the same one that re-issues a calendar
+// create that is still due — and it re-asks only a failed booking confirmation for that one
+// appointment.
+
+/** Confirm an appointment through the route, the way the clinic's staff do. */
+async function confirm(clinic: Clinic, appointmentId: number) {
+  return api.request
+    .patch(`/api/appointments/${appointmentId}/status`)
+    .set(bearer(clinic.dentist))
+    .send({ status: 'Confirmed' });
+}
+
+test('a failed confirmation is retried on the next lifecycle change, as a new attempt', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  const refusal = 'Resend refused the message (422): invalid to field';
+  transport.failure = refusal;
+  useEmailTransport(transport);
+
+  const booked = await book(clinic);
+  assert.equal(booked.status, 201);
+  const appointmentId = booked.body.appointment_id as number;
+  assert.deepEqual(
+    (await deliveries(appointmentId)).map((row) => [row.kind, row.outcome]),
+    [['booking-confirmation', 'failed']],
+  );
+
+  // The provider answers again. The appointment is still going ahead, so the confirmation is still
+  // owed: the next status change that keeps it going ahead re-asks.
+  transport.failure = null;
+  const confirmed = await confirm(clinic, appointmentId);
+
+  // The status change answers exactly as it always did.
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(confirmed.body, { message: 'Appointment marked Confirmed' });
+
+  // Two attempts, two rows: the failed one keeps what went wrong, and the newest row is the answer to
+  // "did this patient get it in the end?".
+  assert.deepEqual(
+    (await deliveries(appointmentId)).map((row) => [row.kind, row.outcome, row.provider_message_id, row.failure_reason]),
+    [
+      ['booking-confirmation', 'failed', null, refusal],
+      ['booking-confirmation', 'sent', 'resend-message-1', null],
+    ],
+  );
+  assert.equal(transport.sent.length, 2, 'one message per attempt — never a blanket resend');
+});
+
+test('a confirmation that already reached the patient is not sent again', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
+
+  const appointmentId = (await book(clinic)).body.appointment_id as number;
+  assert.equal(transport.sent.length, 1);
+
+  const confirmed = await confirm(clinic, appointmentId);
+
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(
+    (await deliveries(appointmentId)).map((row) => [row.kind, row.outcome]),
+    [['booking-confirmation', 'sent']],
+  );
+  assert.equal(transport.sent.length, 1, 'the patient was already told, so nothing was attempted again');
+});
+
+test('a retry that fails again leaves the status change exactly as it was, and records the new reason', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
+  const appointmentId = await seedTodayAppointment(clinic);
+
+  // A confirmation that failed when the appointment was booked (recorded here directly: the fixture
+  // writes the appointment, not the booking request).
+  await api.query(
+    `INSERT INTO deliveries (appointment_id, user_id, recipient, kind, outcome, failure_reason)
+     VALUES ($1, $2, $3, 'booking-confirmation', 'failed', 'Resend could not be reached: timeout')`,
+    [appointmentId, clinic.patient.user_id, await emailOf(clinic.patient.user_id)],
+  );
+
+  // Still down when the patient checks in.
+  transport.failure = 'Resend refused the message (503): upstream unavailable';
+  const checkedIn = await api.request
+    .patch(`/api/appointments/${appointmentId}/status`)
+    .set(bearer(clinic.receptionist))
+    .send({ status: 'Checked In' });
+
+  assert.equal(checkedIn.status, 200, checkedIn.text);
+  assert.deepEqual(checkedIn.body, { message: 'Appointment marked Checked In' });
+  assert.deepEqual(
+    (await deliveries(appointmentId)).map((row) => [row.outcome, row.failure_reason]),
+    [
+      ['failed', 'Resend could not be reached: timeout'],
+      ['failed', 'Resend refused the message (503): upstream unavailable'],
+    ],
+  );
+});
+
+test('only a failed booking confirmation is retried: a reminder and a cancellation are not', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
+  const appointmentId = (await book(clinic)).body.appointment_id as number;
+  const attemptedAtBooking = transport.sent.length;
+
+  // A reminder and a cancellation that failed, recorded the way the seam records them. Neither is
+  // retried: a reminder is claimed at most once by design, and a cancellation is the appointment's end.
+  for (const kind of ['reminder', 'cancellation']) {
+    await api.query(
+      `INSERT INTO deliveries (appointment_id, user_id, recipient, kind, outcome, failure_reason)
+       VALUES ($1, $2, $3, $4, 'failed', 'the provider said no')`,
+      [appointmentId, clinic.patient.user_id, await emailOf(clinic.patient.user_id), kind],
+    );
+  }
+
+  const confirmed = await confirm(clinic, appointmentId);
+  assert.equal(confirmed.status, 200);
+
+  assert.deepEqual(
+    (await deliveries(appointmentId)).map((row) => [row.kind, row.outcome]),
+    [
+      ['booking-confirmation', 'sent'],
+      ['reminder', 'failed'],
+      ['cancellation', 'failed'],
+    ],
+  );
+  assert.equal(transport.sent.length, attemptedAtBooking, 'nothing else was re-sent');
+});
+
+test('the booking awaits the slower half of its external work, not the sum of both', async () => {
+  const clinic = await seedClinic(api);
+
+  // A calendar that accepts the connection and says nothing, and a mail endpoint that does the same.
+  // Each half is bounded, and the booking waits for the slower one: the fan-out is bounded at
+  // EXTERNAL_WORK_BUDGET_MS and the email at EMAIL_WORK_BUDGET_MS, and both are the same order.
+  const hung = fakeProvider('google', { failureMode: 'hang' });
+  hung.failures.create = 'no answer';
+  useCalendarProviders([hung]);
+  const hungMail = {
+    name: 'hung',
+    send: () => new Promise<{ messageId: string }>(() => {}),
+  };
+  useEmailTransport(hungMail);
+
+  const started = performance.now();
+  const res = await book(clinic);
+  const elapsed = performance.now() - started;
+
+  assert.equal(res.status, 201, res.text);
+  assert.equal(res.body.status, 'Pending');
+  assert.ok(
+    elapsed < EXTERNAL_WORK_BUDGET_MS + BOUND_SLACK_MS,
+    `the booking waited ${Math.round(elapsed)}ms: the calendar and the mail endpoint added up instead of ` +
+      `running together (each half is bounded at ${EXTERNAL_WORK_BUDGET_MS}ms / ${EMAIL_WORK_BUDGET_MS}ms)`,
+  );
+  assert.ok(
+    PROVIDER_ATTEMPT_TIMEOUT_MS < EXTERNAL_WORK_BUDGET_MS,
+    'the per-provider bound has to stay inside the budget the booking is held to',
+  );
+
+  // Both halves were really attempted: the calendar is recorded failed with the bound it hit, and the
+  // email attempt is a Delivery row (still open, because a transport that never answers never closes it).
+  const appointmentId = res.body.appointment_id as number;
+  const { rows: providers } = await api.query<{ state: string; last_error: string | null }>(
+    `SELECT state, last_error FROM provider_states WHERE appointment_id = $1`,
+    [appointmentId],
+  );
+  assert.deepEqual(providers.map((row) => row.state), ['failed']);
+  assert.match(String(providers[0].last_error), /did not answer within \d+ms/);
+
+  const emailRows = await deliveries(appointmentId);
+  assert.deepEqual(
+    emailRows.map((row) => [row.kind, row.recipient]),
+    [['booking-confirmation', await emailOf(clinic.patient.user_id)]],
+  );
+  assert.notEqual(emailRows[0].outcome, 'sent', 'the mail endpoint never answered, so nothing was sent');
 });

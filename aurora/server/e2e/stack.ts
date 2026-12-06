@@ -21,12 +21,13 @@
 // and a crashed run leaves nothing a later run trips over.
 //
 // Why the numbers below are what they are:
-//   * the reminder cadence is narrowed to one minute and the window to two hours, so the reminder job
-//     is exercised by the process's own timer instead of a test-only trigger. Two hours rather than
-//     one is what keeps the flow honest at the edge of a clinic day: a half-hour appointment has to
-//     start at least half an hour from now and may not run past midnight, so in the last part of a
-//     clinic day it can sit more than an hour ahead — inside a two-hour window, outside a one-hour
-//     one. The twenty-four-hour default would make the assertions depend on tomorrow not existing;
+//   * the reminder cadence is narrowed to six seconds (0.1 minutes) and the window to two hours, so the
+//     reminder job is exercised by the process's own timer, in seconds, instead of a test-only trigger.
+//     Two hours rather than one is what keeps the flow honest at the edge of a clinic day: a half-hour
+//     appointment has to start at least half an hour from now and may not run past midnight, so in the
+//     last part of a clinic day it can sit more than an hour ahead — inside a two-hour window, outside
+//     a one-hour one. The twenty-four-hour default would make the assertions depend on tomorrow not
+//     existing;
 //   * the clinic time zone is the clinic's own (Asia/Manila), so the calendar payload and the reminder
 //     window are checked against wall-clock times a person can read off the seed data.
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -53,8 +54,16 @@ export const CLINIC_TIMEZONE = 'Asia/Manila';
 /** The CalDAV server. Already pulled on this machine; a deploy would point at a real Baikal. */
 export const RADICALE_IMAGE = 'tomsquest/docker-radicale:latest';
 
-export const REMINDER_INTERVAL_MINUTES = 1;
+export const REMINDER_INTERVAL_MINUTES = 0.1;
 export const REMINDER_LOOKAHEAD_HOURS = 2;
+
+/**
+ * The startup line that reports the cadence, built from the constant above rather than written twice.
+ * The value is fractional here, so the decimal point is escaped before it can match anything.
+ */
+const REMINDER_JOB_LINE = new RegExp(
+  `\\[6/6\\] Background job: appointment reminders every ${String(REMINDER_INTERVAL_MINUTES).replace('.', '\\.')} minutes`,
+);
 
 /** The one message id shape the stub answers with, so a Delivery row can be checked against it. */
 export const STUB_MESSAGE_ID_PREFIX = 'e2e-message-';
@@ -307,7 +316,13 @@ interface ServerProcess {
   stop(): Promise<number | null>;
 }
 
-/** Starts the real server the way a deploy does, and waits for the last startup step. */
+/**
+ * Starts the real server the way a deploy does, and waits for the last startup step.
+ *
+ * Every member is a closure over `child`, not a method reading `this`: these are handed around and
+ * destructured by the flows, and a method that depended on `this` would break silently the day one of
+ * them was pulled out of the object.
+ */
 function startServer(env: Record<string, string>): ServerProcess {
   const child: ChildProcess = spawn(process.execPath, ['src/index.ts'], {
     cwd: SERVER_DIR,
@@ -321,15 +336,16 @@ function startServer(env: Record<string, string>): ServerProcess {
   child.stderr?.on('data', (chunk: string) => (text += chunk));
 
   const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+  const running = () => child.exitCode === null && child.signalCode === null;
 
   return {
     output: () => text,
-    running: () => child.exitCode === null && child.signalCode === null,
-    async waitFor(pattern: RegExp, timeoutMs = 60_000) {
+    running,
+    waitFor: async (pattern: RegExp, timeoutMs = 60_000) => {
       const deadline = Date.now() + timeoutMs;
       for (;;) {
         if (pattern.test(text)) return;
-        if (!this.running()) {
+        if (!running()) {
           await delay(50); // let the pipes deliver whatever the process wrote last
           if (pattern.test(text)) return;
           throw new Error(`The server exited (code ${child.exitCode}) without printing ${pattern}:\n${text}`);
@@ -338,8 +354,8 @@ function startServer(env: Record<string, string>): ServerProcess {
         await delay(20);
       }
     },
-    async stop() {
-      if (!this.running()) return exited;
+    stop: async () => {
+      if (!running()) return exited;
       child.kill('SIGTERM');
       // Its own drain is bounded at 10s; past that the process is not going to leave on its own.
       const bound = setTimeout(() => child.kill('SIGKILL'), 15_000);
@@ -474,7 +490,7 @@ export async function startStack(): Promise<Stack> {
       REMINDER_LOOKAHEAD_HOURS: String(REMINDER_LOOKAHEAD_HOURS),
     });
     await server.waitFor(/\[5\/6\] Listener: listening on http:\/\/localhost:\d+/);
-    await server.waitFor(/\[6\/6\] Background job: appointment reminders every 1 minutes/);
+    await server.waitFor(REMINDER_JOB_LINE);
     step(`server: listening on ${origin}, reminders every ${REMINDER_INTERVAL_MINUTES} min over ${REMINDER_LOOKAHEAD_HOURS} h`);
 
     const health = await fetch(`${origin}/api/health`);

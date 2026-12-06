@@ -287,6 +287,8 @@ const PRODUCIBLE_STATUS_CODES: Record<string, readonly number[]> = {
   'PATCH /api/appointments/{id}/cancel': [200, 401, 403, 404, 409],
   // The provider rows; a dentist may only read their own appointment (403), a missing one is 404.
   'GET /api/appointments/{id}/providers': [200, 401, 403, 404],
+  // The email attempts for one appointment; the same ownership rule (403) and look-up (404).
+  'GET /api/appointments/{id}/deliveries': [200, 401, 403, 404],
   // An unknown target status (400), the per-status role rule and the dentist's own-appointment rule
   // (both 403), a missing appointment (404), an illegal transition or an off-day check-in (409).
   'PATCH /api/appointments/{id}/status': [200, 400, 401, 403, 404, 409],

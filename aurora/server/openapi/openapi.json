@@ -1653,6 +1653,84 @@
         }
       }
     },
+    "/api/appointments/{id}/deliveries": {
+      "get": {
+        "operationId": "getAppointmentDeliveries",
+        "tags": [
+          "appointments"
+        ],
+        "summary": "What was emailed about one appointment, and whether it succeeded",
+        "description": "Every Delivery recorded for one appointment, oldest first: one row per attempt to hand one message to one recipient, with the address it went to, the event kind (`booking-confirmation`, `reminder` or `cancellation`), the provider's message id once it was accepted, the outcome, and the reason it failed. A retry is a new row — a Delivery is one attempt — so the newest row of a kind is the answer to \"did it get there in the end?\", and the older ones keep what went wrong. An empty array is a normal answer: no attempt was made, either because the Email Integration is off or because the event kind is not on the allowlist. A dentist may read only their own appointments; admin, receptionist and assistant any.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "dentist",
+          "receptionist",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `appointment_id` whose email attempts to read.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One entry per attempt, oldest first; empty when nothing was attempted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Delivery"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist and this is not their appointment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no appointment has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/appointments/{id}/status": {
       "patch": {
         "operationId": "changeAppointmentStatus",
@@ -4775,6 +4853,72 @@
           "updated_at": {
             "type": "string",
             "description": "When this row was last written."
+          }
+        }
+      },
+      "Delivery": {
+        "type": "object",
+        "description": "One attempt to hand one email message to one recipient. A Delivery is not a Notification: the in-app row a user reads lives in the notification inbox, while this is the record of the email attempt.",
+        "required": [
+          "delivery_id",
+          "user_id",
+          "recipient",
+          "kind",
+          "provider_message_id",
+          "outcome",
+          "failure_reason",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "delivery_id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The account the message was addressed to, or null once that account has been deleted."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "The address this attempt was handed to."
+          },
+          "kind": {
+            "type": "string",
+            "description": "The event kind, e.g. `booking-confirmation`. Text rather than an enum, because which events may be emailed is policy in code (`integrations/email/allowlist.ts`), not a schema."
+          },
+          "provider_message_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's identifier for the message, once it accepted it."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`pending` while the send is in flight (so a send that never returns is still visible), `sent` once the provider took it, `failed` with the reason in `failure_reason`.",
+            "enum": [
+              "pending",
+              "sent",
+              "failed"
+            ]
+          },
+          "failure_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the attempt failed, kept so a provider blip is diagnosable."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the attempt was opened, before the message was handed over."
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "When the outcome was recorded."
           }
         }
       },

@@ -413,17 +413,32 @@ function resolveBounds(bounds: FanOutBounds = {}): ResolvedBounds {
 /**
  * A command surface over exactly these providers. Pure apart from the Provider State rows it writes.
  * The bounds are for tests that cannot afford the process's real ones; production uses the defaults.
+ *
+ * The providers are given as a set, or as a getter that is read at every command. The process-wide
+ * seam uses the getter, because the registry it fans out over is decided from configuration at startup
+ * and can be replaced afterwards (useCalendarProviders); either way each command is defined here once.
  */
-export function createCalendarSeam(providers: readonly CalendarProvider[], bounds?: FanOutBounds): CalendarSeam {
-  const registry = [...providers];
+export function createCalendarSeam(
+  source: readonly CalendarProvider[] | (() => readonly CalendarProvider[]),
+  bounds?: FanOutBounds,
+): CalendarSeam {
+  let registry: () => readonly CalendarProvider[];
+  if (typeof source === 'function') {
+    registry = source;
+  } else {
+    const fixed = [...source];
+    registry = () => fixed;
+  }
   const resolved = resolveBounds(bounds);
   return {
-    providers: registry,
-    booked: (appointment) => dispatch(registry, { kind: 'booked', appointment }, resolved),
-    cancelled: (appointmentId) => dispatch(registry, { kind: 'cancelled', appointmentId }, resolved),
-    completed: (appointmentId) => dispatch(registry, { kind: 'completed', appointmentId }, resolved),
-    dentistDeleted: (appointmentIds) => dispatch(registry, { kind: 'dentistDeleted', appointmentIds }, resolved),
-    retryDueCreates: (appointment) => retryDueCreates(registry, appointment, resolved),
+    get providers() {
+      return registry();
+    },
+    booked: (appointment) => dispatch(registry(), { kind: 'booked', appointment }, resolved),
+    cancelled: (appointmentId) => dispatch(registry(), { kind: 'cancelled', appointmentId }, resolved),
+    completed: (appointmentId) => dispatch(registry(), { kind: 'completed', appointmentId }, resolved),
+    dentistDeleted: (appointmentIds) => dispatch(registry(), { kind: 'dentistDeleted', appointmentIds }, resolved),
+    retryDueCreates: (appointment) => retryDueCreates(registry(), appointment, resolved),
   };
 }
 
@@ -450,15 +465,9 @@ export function useCalendarProviders(providers: readonly CalendarProvider[]): vo
   activeProviders = [...providers];
 }
 
-/** The process-wide command surface, over the configured providers, at the process's bounds. */
-export const calendar: CalendarSeam = {
-  get providers() {
-    return activeProviders;
-  },
-  booked: (appointment) => dispatch(activeProviders, { kind: 'booked', appointment }, resolveBounds()),
-  cancelled: (appointmentId) => dispatch(activeProviders, { kind: 'cancelled', appointmentId }, resolveBounds()),
-  completed: (appointmentId) => dispatch(activeProviders, { kind: 'completed', appointmentId }, resolveBounds()),
-  dentistDeleted: (appointmentIds) =>
-    dispatch(activeProviders, { kind: 'dentistDeleted', appointmentIds }, resolveBounds()),
-  retryDueCreates: (appointment) => retryDueCreates(activeProviders, appointment, resolveBounds()),
-};
+/**
+ * The process-wide command surface, over the configured providers, at the process's bounds. It reads the
+ * active set at every command (the getter above), so replacing it cannot leave a second copy of the
+ * commands behind to drift from these.
+ */
+export const calendar: CalendarSeam = createCalendarSeam(() => activeProviders);

@@ -27,6 +27,7 @@ const api = await useTestApi({
 const { calendar } = await import('../../src/integrations/calendar/seam.ts');
 const { configuredProviders } = await import('../../src/integrations/calendar/seam.ts');
 const { decodeIdentity, useCalDavTransport } = await import('../../src/integrations/calendar/baikal.ts');
+import type { CalDavTransport } from '../../src/integrations/calendar/caldav.ts';
 
 const server = fakeCalDavServer();
 useCalDavTransport(server.transport);
@@ -104,6 +105,37 @@ test('the same appointment never becomes a second object, however often the comm
 
   assert.equal(server.objects.size, before + 1, 'three bookings of one appointment made one object');
   assert.equal((await providerRows(appointmentId))[0].state, 'created');
+});
+
+test('a create whose write reported no ETag still records the object, and the event still comes off', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+
+  // The write succeeds and says nothing usable about the ETag — a server, or a proxy, that creates
+  // the object and hides its identity. Only a re-read can say what the identity is; recording
+  // `failed` instead would strand the object: the next removal settles a failed row with no identity
+  // to `deleted` without ever asking the provider to delete anything.
+  const hidesWriteEtag: CalDavTransport = async (request) => {
+    const response = await server.transport(request);
+    return request.method === 'PUT' ? { ...response, etag: null } : response;
+  };
+
+  useCalDavTransport(hidesWriteEtag);
+  try {
+    await calendar.booked(facts(appointmentId));
+  } finally {
+    useCalDavTransport(server.transport);
+  }
+
+  const rows = await providerRows(appointmentId);
+  assert.equal(rows[0].state, 'created', 'the object exists, so the state says so');
+  const identity = decodeIdentity(rows[0].external_identity ?? '');
+  assert.equal(identity.path, `/dav.php/${CALENDAR_PATH}/aurora-appointment-${appointmentId}.ics`);
+  assert.equal(identity.etag, server.objects.get(identity.path)?.etag, 'the identity is the one the object has');
+
+  // And the object is removable: a cancellation takes it off rather than leaving it behind.
+  await calendar.cancelled(appointmentId);
+  assert.equal(server.bodyAt(identity.path), null, 'the cancelled appointment left the calendar');
+  assert.equal((await providerRows(appointmentId))[0].state, 'deleted');
 });
 
 test('cancelling and completing remove the object and record it as deleted', async () => {

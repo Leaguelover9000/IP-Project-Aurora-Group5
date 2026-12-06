@@ -3,6 +3,8 @@ import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { calendar } from '../integrations/calendar/seam.ts';
 import { findProviderStates } from '../integrations/calendar/state.ts';
+import { findDeliveries } from '../integrations/email/deliveries.ts';
+import { email } from '../integrations/email/seam.ts';
 import type { AppointmentFacts } from '../integrations/calendar/provider.ts';
 import { db } from '../db/index.ts';
 import { appointmentStatus, appointments, dentists, schedules, services, users, type AppointmentStatus } from '../db/schema.ts';
@@ -140,21 +142,29 @@ router.post('/', auth, role('patient', 'admin', 'receptionist'), async (req, res
   // The booking is saved. Now hand it to every enabled calendar (never blocks or breaks the booking).
   const [booked] = await findAppointments(eq(appointments.appointment_id, appointmentId));
   if (booked) {
-    await calendar.booked(calendarFacts(booked));
-    await notify(
-      await dentistUserId(booked.dentist_id),
-      `New booking: ${booked.patient_name} on ${booked.schedule_date} at ${booked.start_time.slice(0, 5)} (${booked.service_name})`,
-      '/dentist-appointments',
-      { kind: 'booking-notice' },
-    );
-    // The patient's own confirmation, in the app and by email: one event, one set of facts, so the two
-    // views cannot drift apart.
-    await notify(
-      booked.patient_id,
-      `Your appointment with ${booked.doctor_name} is booked for ${longDate(booked.schedule_date)} at ${toClock(booked.start_time)} (${booked.service_name}).`,
-      '/my-appointments',
-      { kind: 'booking-confirmation', email: emailFacts(booked) },
-    );
+    // Both halves of the external work start before either is awaited, so the booking waits for the
+    // slower one rather than for their sum: the fan-out is bounded at EXTERNAL_WORK_BUDGET_MS
+    // (calendar/seam.ts) and the email at EMAIL_WORK_BUDGET_MS (email/seam.ts), so the total a 201 can
+    // spend on a calendar and a mailbox is one of those, not the two added together.
+    await Promise.all([
+      calendar.booked(calendarFacts(booked)),
+      (async () => {
+        await notify(
+          await dentistUserId(booked.dentist_id),
+          `New booking: ${booked.patient_name} on ${booked.schedule_date} at ${booked.start_time.slice(0, 5)} (${booked.service_name})`,
+          '/dentist-appointments',
+          { kind: 'booking-notice' },
+        );
+        // The patient's own confirmation, in the app and by email: one event, one set of facts, so the two
+        // views cannot drift apart.
+        await notify(
+          booked.patient_id,
+          `Your appointment with ${booked.doctor_name} is booked for ${longDate(booked.schedule_date)} at ${toClock(booked.start_time)} (${booked.service_name}).`,
+          '/my-appointments',
+          { kind: 'booking-confirmation', email: emailFacts(booked) },
+        );
+      })(),
+    ]);
   }
 
   res.status(201).json({ appointment_id: appointmentId, status: 'Pending', message: 'Appointment booked' });
@@ -213,18 +223,22 @@ router.patch('/:id/cancel', auth, role('patient', 'admin', 'receptionist'), asyn
     await tx.update(schedules).set({ status: 'Open' }).where(eq(schedules.schedule_id, appt.schedule_id));
   });
 
-  // Only after the cancellation has committed: a calendar problem cannot undo it.
-  await calendar.cancelled(id);
-  // The patient is told it is cancelled — in the app and by email, from the same appointment facts.
+  // The patient is told it is cancelled — in the app and by email, from the same appointment facts —
+  // while the calendar removes the event. The two halves run together for the same reason the booking's
+  // do: the request waits for the slower one, not for their sum. Only after the cancellation has
+  // committed, so a provider problem cannot undo it.
   const [cancelled] = await findAppointments(eq(appointments.appointment_id, id));
-  if (cancelled) {
-    await notify(
-      cancelled.patient_id,
-      `Your appointment with ${cancelled.doctor_name} on ${longDate(cancelled.schedule_date)} at ${toClock(cancelled.start_time)} (${cancelled.service_name}) has been cancelled.`,
-      '/my-appointments',
-      { kind: 'cancellation', email: emailFacts(cancelled) },
-    );
-  }
+  await Promise.all([
+    calendar.cancelled(id),
+    cancelled
+      ? notify(
+          cancelled.patient_id,
+          `Your appointment with ${cancelled.doctor_name} on ${longDate(cancelled.schedule_date)} at ${toClock(cancelled.start_time)} (${cancelled.service_name}) has been cancelled.`,
+          '/my-appointments',
+          { kind: 'cancellation', email: emailFacts(cancelled) },
+        )
+      : Promise.resolve(),
+  ]);
   res.json({ message: 'Appointment cancelled' });
 });
 
@@ -239,6 +253,20 @@ router.get('/:id/providers', auth, role('admin', 'dentist', 'receptionist', 'ass
     throw httpError(403, 'This is not your appointment');
   }
   res.json(await findProviderStates(id));
+});
+
+// GET /api/appointments/:id/deliveries  (staff; a dentist only for their own appointments)
+// Every email attempt recorded for one appointment, oldest first: what was sent, to which address, and
+// whether the provider took it. No row means no attempt was made, which is normal when the email
+// Integration is off.
+router.get('/:id/deliveries', auth, role('admin', 'dentist', 'receptionist', 'assistant'), async (req, res) => {
+  const id = toId(req.params.id, 'Appointment');
+  const [appt] = await findAppointments(eq(appointments.appointment_id, id));
+  if (!appt) throw httpError(404, 'Appointment not found');
+  if (me(req).role === 'dentist' && appt.dentist_id !== me(req).dentist_id) {
+    throw httpError(403, 'This is not your appointment');
+  }
+  res.json(await findDeliveries(id));
 });
 
 // The visit flow: which status can follow which, and who may make the change.
@@ -285,7 +313,16 @@ router.patch('/:id/status', auth, role('dentist', 'admin', 'receptionist'), asyn
   // lifecycle change that retries a calendar which was down when it was booked. Only the providers
   // whose command is still due are re-asked — never the ones that already have the event, and never
   // the removal path, where `completed` above is the command and no event is wanted.
-  if (status === 'Confirmed' || status === 'Checked In') await calendar.retryDueCreates(calendarFacts(appt));
+  //
+  // The same moment is when a confirmation the patient never received is owed again: the email retry is
+  // as narrow as the calendar's (only a failed booking-confirmation for this appointment), and the two
+  // run together so the status change waits for the slower one rather than for their sum.
+  if (status === 'Confirmed' || status === 'Checked In') {
+    await Promise.all([
+      calendar.retryDueCreates(calendarFacts(appt)),
+      email.retryFailedConfirmation(emailFacts(appt)),
+    ]);
+  }
 
   if (status === 'Checked In') {
     await notify(

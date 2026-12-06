@@ -18,6 +18,7 @@
 //   * TEXT values escape backslash, semicolon and comma, and write a line break as "\n",
 //   * times are UTC with an explicit Z, derived from the clinic's wall clock in the configured zone,
 //   * the UID is derived from the appointment, so a retry cannot create a second object.
+import { normTime, wallClock } from '../../utils.ts';
 import type { AppointmentFacts } from './provider.ts';
 
 export const ICS_PRODID = '-//Aurora//Aurora clinic calendar//EN';
@@ -45,32 +46,24 @@ export function escapeText(value: string): string {
     .replace(/\r\n|\r|\n/g, '\\n');
 }
 
-/** "9:00", "09:00" or "09:00:00" as "HH:MM:SS". Anything already stored is one of those three. */
+/**
+ * "9:00", "09:00" or "09:00:00" as "HH:MM:SS". The reading is the one the routes use (utils.ts
+ * normTime), so a clinic time is interpreted in exactly one place; a value that is not one is refused
+ * here, because a calendar object built from it would be a lie.
+ */
 function clockTime(time: string): string {
-  const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(time.trim());
-  if (!match) throw new Error(`"${time}" is not a clinic time`);
-  return `${match[1].padStart(2, '0')}:${match[2]}:${match[3] ?? '00'}`;
+  const normalised = normTime(time);
+  if (!normalised) throw new Error(`"${time}" is not a clinic time`);
+  return normalised;
 }
 
-/** The wall clock in a zone at an instant, as "YYYY-MM-DDTHH:mm:ss" (read in that zone, not the host's). */
-function wallClockIn(zone: string, at: Date): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(at);
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((entry) => entry.type === type)?.value ?? '';
-  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}:${part('second')}`;
-}
-
-/** How far ahead of UTC a zone is at an instant, in milliseconds. */
+/**
+ * How far ahead of UTC a zone is at an instant, in milliseconds. The wall clock itself is the shared
+ * one (utils.ts wallClock): the clinic's zone is read by one implementation, whether it is a route
+ * asking what today is or this builder working out an appointment's UTC instant.
+ */
 function zoneOffsetMs(zone: string, at: Date): number {
-  return Date.parse(`${wallClockIn(zone, at)}Z`) - at.getTime();
+  return Date.parse(`${wallClock(zone, at)}Z`) - at.getTime();
 }
 
 /**
