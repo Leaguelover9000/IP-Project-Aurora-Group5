@@ -255,6 +255,13 @@ router.patch('/:id/status', auth, role('dentist', 'admin', 'receptionist'), asyn
     .update(appointments)
     .set({ status, ...(status === 'Checked In' ? { checked_in_at: sql`now()` } : {}) })
     .where(eq(appointments.appointment_id, id));
+
+  // The visit has started or is over: the calendar should show what happened, not what was planned,
+  // so the appointment's event is removed once the status change has committed (same ordering as
+  // booking and cancellation). The seam records a failure instead of throwing, so a calendar problem
+  // can neither undo the change nor alter the response.
+  if (status === 'In Progress' || status === 'Done') await calendar.completed(id);
+
   if (status === 'Checked In') {
     await notify(
       await dentistUserId(appt.dentist_id),

@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { appointments, dentists, schedules, users } from '../db/schema.ts';
+import { calendar } from '../integrations/calendar/seam.ts';
 import { auth, role } from '../middleware/auth.ts';
 import { httpError, isDate, isEmail, toId } from '../utils.ts';
 
@@ -127,6 +128,18 @@ router.delete('/:id', auth, role('admin'), async (req, res) => {
   if (n > 0) {
     throw httpError(409, 'This dentist still has active appointments. Cancel them first.');
   }
+
+  // Every appointment this dentist owns is about to be destroyed by the cascade below, together with
+  // the external identity that makes its calendar event removable. So the calendars are told first,
+  // while those rows — and their Provider State — still exist. Order matters: after the delete there
+  // is nothing left to look the events up by, and they would be stranded forever.
+  const owned = await db
+    .select({ appointment_id: appointments.appointment_id })
+    .from(appointments)
+    .innerJoin(schedules, eq(schedules.schedule_id, appointments.schedule_id))
+    .where(eq(schedules.dentist_id, id))
+    .orderBy(asc(appointments.appointment_id));
+  await calendar.dentistDeleted(owned.map((a) => a.appointment_id));
 
   // deleting the user also removes the dentist profile and slots (ON DELETE CASCADE)
   await db.delete(users).where(eq(users.user_id, dentist.user_id));
