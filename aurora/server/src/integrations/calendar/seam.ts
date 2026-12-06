@@ -124,7 +124,16 @@ function budgetReason(ms: number): string {
   return `not attempted: the request's ${ms}ms budget for external work was already spent`;
 }
 
-/** Resolves true when the work settles inside the bound, false when the bound is reached first. */
+/**
+ * Resolves true when the work settles inside the bound, false when the bound is reached first.
+ *
+ * Both of the work's settlements are observed even when the bound answers first: `Promise.race`
+ * subscribes to the promise it is given, so a rejection that arrives after the budget is consumed here
+ * and cannot reach the process as an unhandled rejection. A rejection that arrives *inside* the budget
+ * still surfaces from this function, so the caller's catch reports it. Do not "simplify" the `.then`
+ * into `work.then(() => true, () => true)`: that would swallow the in-budget failure and lose the
+ * diagnostic `record` exists to write.
+ */
 async function settlesWithin(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const bound = new Promise<boolean>((resolve) => {
@@ -172,14 +181,24 @@ async function create(provider: CalendarProvider, appointment: AppointmentFacts,
 
   if (!(await createIsDue(appointment.appointmentId))) {
     if (attempt.abandoned || known === null) return; // never asked and nothing due: no row, no call
-    // The command stopped being due. Nothing exists in this calendar for the appointment and nothing
-    // is wanted, which is exactly what `deleted` means; recording it keeps a stale failure from
-    // reporting a broken calendar that simply has nothing left to do.
+    if (known.externalIdentity !== null) {
+      // An object was created before the appointment stopped going ahead, so `deleted` is not yet
+      // true: the event is still on the calendar. Recording it here would strand the object, because
+      // `deleted` is never left and the removal short-circuits on it — so the removal is the command
+      // now, with the identity that is already recorded, inside this same attempt and its bound. It
+      // records `deleted` only when the provider confirms, and `failed` with its reason when it
+      // refuses, which keeps the row due for the next removal.
+      await remove(provider, appointment.appointmentId, attempt);
+      return;
+    }
+    // Nothing was ever written to this calendar and nothing is wanted, which is exactly what
+    // `deleted` means; recording it keeps a stale failure from reporting a broken calendar that
+    // simply has nothing left to do.
     await saveProviderState({
       appointmentId: appointment.appointmentId,
       provider: provider.name,
       state: 'deleted',
-      externalIdentity: known.externalIdentity,
+      externalIdentity: null,
       lastError: null,
     });
     return;
