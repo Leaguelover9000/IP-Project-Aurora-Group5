@@ -1,4 +1,5 @@
-// Adds the sample data. Run "npm run db:migrate" first so the tables exist.
+// Adds the sample data. The tables have to exist first: the server creates them when it starts, or
+// "npm run db:migrate" does it without starting it.
 //   npm run db:seed   -> add sample data (skipped if users already exist)
 //   npm run db:reset  -> DELETE all data and add the sample data again
 import bcrypt from 'bcryptjs';
@@ -238,7 +239,8 @@ try {
   await main();
 } catch (err) {
   console.error('\nSeeding failed:', (err as Error).message);
-  console.error('Is PostgreSQL running, is DATABASE_URL in server/.env correct, and did you run "npm run db:migrate"?');
+  console.error('Is PostgreSQL running, is DATABASE_URL in server/.env correct, and are the tables there');
+  console.error('(the server creates them when it starts, or run "npm run db:migrate" without starting it)?');
   process.exitCode = 1;
 } finally {
   await pool.end();

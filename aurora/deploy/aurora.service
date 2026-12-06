@@ -3,6 +3,8 @@
 #           (edit User and WorkingDirectory below first)
 #           sudo systemctl daemon-reload && sudo systemctl enable --now aurora
 # Logs:     journalctl -u aurora -f
+# The database schema is brought up to date by the server itself as it starts, so starting (or
+# restarting) this unit is the whole deploy: there is no separate migration step to run first.
 
 [Unit]
 Description=Aurora dental clinic (Express API + Astro frontend)
