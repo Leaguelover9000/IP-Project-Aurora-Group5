@@ -1,10 +1,15 @@
-# systemd service for Aurora on our own server.
-# Install:  sudo cp deploy/aurora.service /etc/systemd/system/aurora.service
-#           (edit User and WorkingDirectory below first)
-#           sudo systemctl daemon-reload && sudo systemctl enable --now aurora
-# Logs:     journalctl -u aurora -f
-# The database schema is brought up to date by the server itself as it starts, so starting (or
-# restarting) this unit is the whole deploy: there is no separate migration step to run first.
+# NOT SUPPORTED — kept for reference only. This unit is not how Aurora is deployed.
+#
+# Aurora deploys as one container, built from this "aurora" folder by the build definition committed
+# in aurora/railpack.json: Railpack with Node pinned, npm ci against the committed lockfile, and one
+# Express process that serves the built frontend at the apex and the API under /api on a single port.
+# The platform owns the process, the port and the healthcheck (GET /api/health). Do not install this
+# unit, and read it as history rather than as instructions: no step in it is maintained or tested.
+#
+# What it still records is the runtime contract the container keeps unchanged: one Node process
+# started directly from server/src/index.ts, the environment supplied by the platform rather than a
+# file on disk, a restart when the process dies, and no separate migration step — the schema is
+# brought up to date by the server itself as it starts.
 
 [Unit]
 Description=Aurora dental clinic (Express API + Astro frontend)

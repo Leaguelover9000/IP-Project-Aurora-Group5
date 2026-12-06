@@ -1,0 +1,48 @@
+{
+  "$schema": "https://schema.railpack.com",
+
+  // The deploy build definition, and the only one: this folder is the build root, so a Dokploy
+  // deploy needs nothing typed into a dashboard. One application, one container, one port. The
+  // platform healthcheck is GET /api/health on that port, expecting 200; Railpack has no
+  // healthcheck field, so that is the platform's to declare against this port.
+
+  // Node is pinned to one exact release instead of being resolved from the "engines" range in
+  // package.json, so a builder release cannot silently move the runtime. 24.22.3 is Node 24 and
+  // satisfies the ">=22.23.4" floor the server actually needs; it is old enough to be inside
+  // mise's minimum-release-age window at build time, which the newest 24.x patch was not.
+  "packages": {
+    "node": "24.22.3"
+  },
+
+  "steps": {
+    // Railpack's npm default is "npm install", which is free to rewrite the tree the lockfile
+    // describes. A deploy installs exactly what the committed aurora/package-lock.json says, so the
+    // command is "npm ci". Replacing a step's commands also replaces the files Railpack would have
+    // copied in for it, so the same four files are copied here first: the root manifest and
+    // lockfile plus each workspace manifest.
+    "install": {
+      "commands": [
+        { "path": "/app/node_modules/.bin" },
+        { "cmd": "mkdir -p /app/node_modules/.cache" },
+        { "src": "package.json", "dest": "package.json" },
+        { "src": "package-lock.json", "dest": "package-lock.json" },
+        { "src": "server/package.json", "dest": "server/package.json" },
+        { "src": "web/package.json", "dest": "web/package.json" },
+        { "cmd": "npm ci" }
+      ]
+    }
+  },
+
+  "deploy": {
+    // "npm run build" (the root script) writes the Astro site into web/dist. One Express process
+    // then owns the whole origin: that built site at "/" and the API under "/api". It is started
+    // directly rather than through an npm script so the termination signal a redeploy sends reaches
+    // the process that drains, instead of a wrapper in between.
+    "startCommand": "node server/src/index.ts",
+    "variables": {
+      // The production guards are on in the image: no example JWT secret, and a calendar required.
+      "NODE_ENV": "production",
+      "PORT": "3000"
+    }
+  }
+}
