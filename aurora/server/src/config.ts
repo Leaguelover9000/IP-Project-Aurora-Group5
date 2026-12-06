@@ -13,6 +13,9 @@
 //   * a calendar credential must not travel unencrypted: a plaintext http:// URL is refused unless
 //     it points at the same machine (localhost, 127.0.0.1, ::1), where there is no network to expose
 //     it to — that exception is what lets a local end-to-end stack run a CalDAV server,
+//   * the email adapter's endpoint (RESEND_BASE_URL) defaults to Resend and is not part of the email
+//     block, because a default is routine rather than half configuration; an override carries the API
+//     key, so it follows the same plaintext rule as the calendar URL,
 //   * the clinic timezone is configuration, validated, and is the one source the database session
 //     (db/index.ts), the reminder window (notify.ts) and the calendar payloads (calendar.ts) read,
 //   * a malformed value is refused rather than quietly resolved to something else — Node resolves
@@ -28,6 +31,7 @@ dotenv.config({ quiet: true });
 export const DEFAULT_SECRET = 'change-this-secret-for-the-class-project';
 export const DEFAULT_CLINIC_TIMEZONE = 'Asia/Manila';
 export const DEFAULT_EMAIL_FROM = 'no-reply@ranio.xyz';
+export const DEFAULT_RESEND_BASE_URL = 'https://api.resend.com';
 export const DEFAULT_PORT = 3000;
 export const DEFAULT_REMINDER_INTERVAL_MINUTES = 15;
 export const DEFAULT_REMINDER_LOOKAHEAD_HOURS = 24;
@@ -47,6 +51,11 @@ export const CONFIG_GROUPS = {
   googleCalendar: ['GOOGLE_CALENDAR_ID', 'GOOGLE_CREDENTIALS_FILE'],
   baikal: ['BAIKAL_URL', 'BAIKAL_USERNAME', 'BAIKAL_PASSWORD', 'BAIKAL_CALENDAR_PATH'],
   email: ['RESEND_API_KEY', 'EMAIL_FROM'],
+  // Where the email adapter posts, for a local stack that stands a stub in for Resend. It is not in
+  // the email block above on purpose: it has a default, so leaving it empty must not read as "email is
+  // half configured". A block that is enabled or disabled as a whole cannot hold a variable that is
+  // routinely absent.
+  emailEndpoint: ['RESEND_BASE_URL'],
   reminder: ['REMINDER_INTERVAL_MINUTES', 'REMINDER_LOOKAHEAD_HOURS'],
 } as const;
 
@@ -90,6 +99,8 @@ export interface Config {
   baikalCalendarPath: string;
   resendApiKey: string;
   emailFrom: string;
+  /** Where the Resend adapter posts; Resend's own address unless a local stack overrides it. */
+  resendBaseUrl: string;
   reminderIntervalMinutes: number;
   reminderLookaheadHours: number;
   integrations: Readonly<Record<IntegrationName, IntegrationState>>;
@@ -154,6 +165,39 @@ function checkCalendarUrl(variable: string, raw: string): void {
     `${variable} is plaintext http://${url.host}: the calendar credential must not travel unencrypted. ` +
       'Use an https:// URL. Plain http:// is accepted only for a loopback host (localhost, 127.0.0.1, ::1), ' +
       'where there is no network between the process and the server.',
+  );
+}
+
+/**
+ * The email adapter's endpoint: Resend's own address unless it is overridden. The override is not part
+ * of the email Integration — it has a default — but it still carries the API key, so the same plaintext
+ * rule applies: https, or http only to the same machine, where a local stack's stub listens.
+ */
+function resolveResendBaseUrl(env: Env): string {
+  const raw = value(env, 'RESEND_BASE_URL').replace(/\/+$/, '');
+  if (raw === '') return DEFAULT_RESEND_BASE_URL;
+
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError(
+      `RESEND_BASE_URL is not a URL: "${raw}". Give the address the email adapter posts to, ` +
+        `for example ${DEFAULT_RESEND_BASE_URL}, or leave it empty for that default.`,
+    );
+  }
+
+  if (url.protocol === 'https:') return raw;
+  if (url.protocol !== 'http:') {
+    throw new ConfigError(`RESEND_BASE_URL must be an http or https URL, but its scheme is "${url.protocol}".`);
+  }
+
+  const host = url.hostname.replace(/^\[(.+)\]$/, '$1').toLowerCase();
+  if (LOOPBACK_HOSTS.has(host)) return raw;
+
+  throw new ConfigError(
+    `RESEND_BASE_URL is plaintext http://${url.host}: the API key must not travel unencrypted. ` +
+      'Use an https:// URL, or a loopback host (localhost, 127.0.0.1, ::1) for a local stack.',
   );
 }
 
@@ -236,6 +280,7 @@ export function loadConfig(env: Env): Config {
     resendApiKey: value(env, 'RESEND_API_KEY'),
     // Only reached when the email Integration is disabled: an enabled one must set the sender.
     emailFrom: isBlank(env, 'EMAIL_FROM') ? DEFAULT_EMAIL_FROM : value(env, 'EMAIL_FROM'),
+    resendBaseUrl: resolveResendBaseUrl(env),
     reminderIntervalMinutes: wholeNumber(env, 'REMINDER_INTERVAL_MINUTES', DEFAULT_REMINDER_INTERVAL_MINUTES),
     reminderLookaheadHours: wholeNumber(env, 'REMINDER_LOOKAHEAD_HOURS', DEFAULT_REMINDER_LOOKAHEAD_HOURS),
     integrations,

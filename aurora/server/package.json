@@ -9,6 +9,7 @@
     "start": "node src/index.ts",
     "check": "tsc",
     "test": "node --test \"test/**/*.test.ts\"",
+    "test:e2e": "node --test e2e/flows.test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "node src/db/migrate.ts",
     "db:seed": "node src/db/seed.ts",
@@ -33,6 +34,7 @@
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
     "drizzle-kit": "^0.31.11",
+    "playwright": "1.63.0",
     "supertest": "^7.3.2",
     "typescript": "^6.0.3"
   }
