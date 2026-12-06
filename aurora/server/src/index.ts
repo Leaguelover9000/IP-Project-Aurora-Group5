@@ -1,15 +1,14 @@
 import fs from 'node:fs';
-import { config } from './config.ts';
+import { config, formatIntegrationSummary } from './config.ts';
 import { pool } from './db/index.ts';
 import { app, webDist } from './app.ts';
 import { startReminderJob } from './notify.ts';
 
 // ---- start ----
 async function start() {
-  if (config.production && config.usingDefaultSecret) {
-    console.error('\nSet JWT_SECRET in server/.env to a long random value before running in production.\n');
-    process.exit(1);
-  }
+  // Settings were validated when config.ts loaded; a wrong environment has already stopped the
+  // process, naming what is wrong. This is the one line that says what came up enabled.
+  console.log(formatIntegrationSummary(config));
   if (!config.databaseUrl) {
     console.error('\nDATABASE_URL is not set. Copy server/.env.example to server/.env and fill it in.\n');
     process.exit(1);

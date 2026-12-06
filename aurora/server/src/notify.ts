@@ -1,6 +1,7 @@
 // In-app notifications (the bell in the menu) and the appointment reminder job.
 import { and, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { config } from './config.ts';
 import { db } from './db/index.ts';
 import { appointments, dentists, notifications, schedules, users, type Role } from './db/schema.ts';
 
@@ -32,7 +33,8 @@ export async function dentistUserId(dentistId: number) {
 
 const doctor = alias(users, 'du');
 
-// Reminds patients of appointments starting in the next 24 hours (once per appointment).
+// Reminds patients of appointments starting inside the configured lookahead window (once per
+// appointment). localtimestamp is the clinic time zone, because the session is set from it.
 export async function sendReminders() {
   const due = await db
     .select({
@@ -51,7 +53,7 @@ export async function sendReminders() {
         inArray(appointments.status, ['Pending', 'Confirmed']),
         isNull(appointments.reminder_sent_at),
         gt(sql`${schedules.schedule_date} + ${schedules.start_time}`, sql`localtimestamp`),
-        lte(sql`${schedules.schedule_date} + ${schedules.start_time}`, sql`localtimestamp + interval '24 hours'`),
+        lte(sql`${schedules.schedule_date} + ${schedules.start_time}`, sql`localtimestamp + make_interval(hours => ${config.reminderLookaheadHours})`),
       ),
     );
   for (const a of due) {
@@ -66,9 +68,9 @@ export async function sendReminders() {
   }
 }
 
-// Runs sendReminders now and then every 15 minutes while the server is up.
+// Runs sendReminders now and then every REMINDER_INTERVAL_MINUTES while the server is up.
 export function startReminderJob() {
   const run = () => sendReminders().catch((err) => console.error('Reminder job failed:', err));
   run();
-  setInterval(run, 15 * 60 * 1000).unref();
+  setInterval(run, config.reminderIntervalMinutes * 60 * 1000).unref();
 }

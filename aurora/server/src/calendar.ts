@@ -3,9 +3,7 @@ import path from 'node:path';
 import { google } from 'googleapis';
 import { config } from './config.ts';
 
-const TIME_ZONE = 'Asia/Manila';
-
-export const calendarEnabled = Boolean(config.googleCalendarId && config.googleCredentialsFile);
+export const calendarEnabled = config.integrations.googleCalendar === 'enabled';
 
 export type CalendarAppointment = {
   appointmentId: number;
@@ -46,8 +44,8 @@ export async function createCalendarEvent(appt: CalendarAppointment): Promise<st
           `Dentist: ${appt.doctorName}`,
           `Service: ${appt.serviceName}`,
         ].join('\n'),
-        start: { dateTime: `${appt.date}T${appt.startTime}`, timeZone: TIME_ZONE },
-        end: { dateTime: `${appt.date}T${appt.endTime}`, timeZone: TIME_ZONE },
+        start: { dateTime: `${appt.date}T${appt.startTime}`, timeZone: config.clinicTimezone },
+        end: { dateTime: `${appt.date}T${appt.endTime}`, timeZone: config.clinicTimezone },
       },
     });
     return res.data.id ?? null;
