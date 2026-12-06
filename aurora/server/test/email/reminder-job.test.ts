@@ -8,7 +8,8 @@
 // against and the assertions hold whenever the suite happens to run.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { useTestApi } from '../harness.ts';
+import pg from 'pg';
+import { useTestApi, type TestApi } from '../harness.ts';
 import { fakeEmailTransport, type FakeEmailTransport } from '../support/fake-email.ts';
 import { seedClinic, type Clinic } from '../support/clinic.ts';
 
@@ -61,6 +62,39 @@ async function reminderSentAt(appointmentId: number): Promise<string | null> {
 
 function sentTo(transport: FakeEmailTransport, address: string) {
   return transport.sent.filter((message) => message.to === address);
+}
+
+/**
+ * A session of this file's own, connected to this file's throwaway database. Nothing is shared with
+ * the pool the code under test draws from, which is the whole point: a row lock held here is held by
+ * a different backend, so a claim that goes through the pool has to wait for it.
+ */
+async function connect(): Promise<pg.Client> {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error('the harness has not pointed DATABASE_URL at this file\'s database');
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  return client;
+}
+
+/**
+ * Waits until a claim is genuinely waiting on a row lock, as reported by the server itself. A claim
+ * that returned early (a read-then-write that read before anyone else claimed) never appears here,
+ * and neither does a claim this file merely has not awaited yet — so this is evidence that the two
+ * statements really were in flight at once, not that they were started together.
+ */
+async function waitForBlockedClaim(watcher: TestApi, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows } = await watcher.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active'
+          AND query ILIKE '%appointments%reminder_sent_at%'`,
+    );
+    if (rows[0].n > 0) return;
+    if (Date.now() > deadline) throw new Error('no claim ever waited on the row lock: it decided without blocking');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 /** An appointment whose slot starts at the database's now plus an interval, e.g. '1 hour'. */
@@ -228,20 +262,96 @@ test('a failed delivery is recorded and never becomes a duplicate on the next ru
   assert.equal(await reminderSentAt(fixture.appointment_id), claimed, 'the claim stands');
 });
 
-test('the claim is atomic: concurrent claims for one appointment, exactly one wins', async () => {
+// The two tests below are about the once-only guarantee itself, so they arrange the interleaving
+// instead of hoping for one. Promise.all over several claims does not produce it: the pool hands out
+// a connection per call, so the calls queue up and each one finishes before the next starts — an
+// ordinary SELECT-then-UPDATE passes that shape. What follows holds the row lock in a second session,
+// so the claim under test is provably blocked on it, and the answer it gives afterwards is the only
+// thing that can be right if the WHERE clause, not the earlier read, decides the claim.
+
+test('a claim that loses to another session\'s commit is told to deliver nothing', async () => {
   const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
   const fixture = await seedRemindable(clinic, '1 hour');
 
-  // Four claims issued together, so they really are in flight at the same time: the first takes the
-  // row lock, the others wait on it and then find reminder_sent_at no longer null.
-  const won = await Promise.all([
-    claimReminder(fixture.appointment_id),
-    claimReminder(fixture.appointment_id),
-    claimReminder(fixture.appointment_id),
-    claimReminder(fixture.appointment_id),
-  ]);
+  const holder = await connect();
+  try {
+    // The winner's claim, taken but not yet committed: the row is locked against everyone else.
+    await holder.query('BEGIN');
+    await holder.query(`UPDATE appointments SET reminder_sent_at = now() WHERE appointment_id = $1`, [
+      fixture.appointment_id,
+    ]);
 
-  assert.equal(won.filter(Boolean).length, 1, `exactly one claim wins, got ${JSON.stringify(won)}`);
+    let outcome: boolean | undefined;
+    const claim = claimReminder(fixture.appointment_id).then((won) => {
+      outcome = won;
+      return won;
+    });
+    // A failed assertion below would otherwise leave this rejection unobserved.
+    claim.catch(() => {});
+
+    await waitForBlockedClaim(api);
+    assert.equal(outcome, undefined, 'the claim is still waiting on the row lock, not decided');
+
+    // Committing the winner's claim is what the blocked statement now has to look at. It re-reads
+    // the row (READ COMMITTED) and finds reminder_sent_at set, so a WHERE clause that says "not
+    // reminded yet" matches nothing: the loser is told to deliver nothing.
+    await holder.query('COMMIT');
+
+    assert.equal(await claim, false, 'the blocked claim loses to the committed one');
+  } finally {
+    await holder.end();
+  }
+
+  assert.notEqual(await reminderSentAt(fixture.appointment_id), null, "the winner's claim stands");
+
+  // And the loser delivered nothing: a later run finds the row claimed and leaves the patient with
+  // no second reminder — not one the winner never sent either.
+  await sendReminders();
+  assert.deepEqual(await notificationsFor(clinic.patient.user_id), []);
+  assert.deepEqual(await deliveries(fixture.appointment_id), []);
+  assert.deepEqual(sentTo(transport, await emailOf(clinic.patient.user_id)), []);
+});
+
+test('a claim released by a rollback frees the waiter, which then delivers exactly once', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
+  const fixture = await seedRemindable(clinic, '1 hour');
+
+  const holder = await connect();
+  await holder.query('BEGIN');
+  await holder.query('SELECT 1 FROM appointments WHERE appointment_id = $1 FOR UPDATE', [fixture.appointment_id]);
+
+  // The whole job, not just the claim: the run reads its due rows, then waits on the lock here.
+  const run = sendReminders();
+  run.catch(() => {});
+  try {
+    await waitForBlockedClaim(api);
+
+    // While the other session holds the lock, nothing has been delivered.
+    assert.deepEqual(await notificationsFor(clinic.patient.user_id), []);
+    assert.deepEqual(await deliveries(fixture.appointment_id), []);
+    assert.deepEqual(sentTo(transport, await emailOf(clinic.patient.user_id)), []);
+
+    // The other session lets go without claiming: the reminder is still owed.
+    await holder.query('ROLLBACK');
+  } finally {
+    await holder.end();
+  }
+
+  await run;
+
+  // The blocked run wins, and delivers once: one in-app row, one Delivery, one email.
+  const notifications = await notificationsFor(clinic.patient.user_id);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].message, expectedMessage(fixture));
+  assert.deepEqual(
+    (await deliveries(fixture.appointment_id)).map((d) => [d.kind, d.appointment_id, d.outcome]),
+    [['reminder', fixture.appointment_id, 'sent']],
+  );
+  assert.equal(sentTo(transport, await emailOf(clinic.patient.user_id)).length, 1);
   assert.notEqual(await reminderSentAt(fixture.appointment_id), null);
 });
 
@@ -257,6 +367,7 @@ test('two job runs racing for the same due row deliver once', async () => {
   assert.equal((await notificationsFor(clinic.patient.user_id)).length, 1);
   assert.equal((await deliveries(fixture.appointment_id)).length, 1);
   assert.equal(sentTo(transport, await emailOf(clinic.patient.user_id)).length, 1);
+  assert.notEqual(await reminderSentAt(fixture.appointment_id), null);
 });
 
 test('the interval and the lookahead window stay configuration, at their old values', () => {
