@@ -2,7 +2,7 @@ import type { Request, RequestHandler } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config.ts';
 
-export type Role = 'patient' | 'dentist' | 'admin';
+export type Role = 'patient' | 'dentist' | 'admin' | 'receptionist' | 'assistant';
 
 // What the login token carries.
 export interface AuthUser {

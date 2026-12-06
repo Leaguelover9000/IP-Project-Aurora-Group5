@@ -1,11 +1,12 @@
 import { Router } from 'express';
-import { and, desc, eq, type SQL } from 'drizzle-orm';
+import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { createCalendarEvent, deleteCalendarEvent } from '../calendar.ts';
 import { db } from '../db/index.ts';
 import { appointmentStatus, appointments, dentists, schedules, services, users, type AppointmentStatus } from '../db/schema.ts';
-import { auth, me, role } from '../middleware/auth.ts';
-import { httpError, isFuture, toId } from '../utils.ts';
+import { auth, me, role, type Role } from '../middleware/auth.ts';
+import { dentistUserId, notify } from '../notify.ts';
+import { httpError, isDate, isFuture, toId } from '../utils.ts';
 
 const router = Router();
 
@@ -19,6 +20,9 @@ function findAppointments(where?: SQL) {
     .select({
       appointment_id: appointments.appointment_id,
       status: appointments.status,
+      reason: appointments.reason,
+      patient_confirmed_at: appointments.patient_confirmed_at,
+      checked_in_at: appointments.checked_in_at,
       created_at: appointments.created_at,
       patient_id: appointments.patient_id,
       patient_name: patient.name,
@@ -43,15 +47,16 @@ function findAppointments(where?: SQL) {
     .orderBy(desc(schedules.schedule_date), desc(schedules.start_time));
 }
 
-// POST /api/appointments  (patient or admin) -> book a slot
-// body: { schedule_id, service_id, patient_id (admin only) }
-router.post('/', auth, role('patient', 'admin'), async (req, res) => {
+// POST /api/appointments  (patient, receptionist or admin) -> book a slot
+// body: { schedule_id, service_id, reason?, patient_id (staff only) }
+router.post('/', auth, role('patient', 'admin', 'receptionist'), async (req, res) => {
   const scheduleId = Number(req.body.schedule_id);
   const serviceId = Number(req.body.service_id);
   if (!scheduleId || !serviceId) throw httpError(400, 'schedule_id and service_id are required');
 
   const patientId = me(req).role === 'patient' ? me(req).user_id : Number(req.body.patient_id);
   if (!patientId) throw httpError(400, 'patient_id is required');
+  const reason = String(req.body.reason ?? '').trim().slice(0, 255) || null;
 
   const appointmentId = await db.transaction(async (tx) => {
     // lock the slot row so two people cannot book it at the same time
@@ -78,7 +83,7 @@ router.post('/', auth, role('patient', 'admin'), async (req, res) => {
 
     const [appt] = await tx
       .insert(appointments)
-      .values({ patient_id: patientId, schedule_id: scheduleId, service_id: serviceId, status: 'Pending' })
+      .values({ patient_id: patientId, schedule_id: scheduleId, service_id: serviceId, status: 'Pending', reason })
       .returning({ appointment_id: appointments.appointment_id });
     await tx.update(schedules).set({ status: 'Booked' }).where(eq(schedules.schedule_id, scheduleId));
     return appt.appointment_id;
@@ -100,6 +105,11 @@ router.post('/', auth, role('patient', 'admin'), async (req, res) => {
     if (eventId) {
       await db.update(appointments).set({ google_event_id: eventId }).where(eq(appointments.appointment_id, appointmentId));
     }
+    await notify(
+      await dentistUserId(booked.dentist_id),
+      `New booking: ${booked.patient_name} on ${booked.schedule_date} at ${booked.start_time.slice(0, 5)} (${booked.service_name})`,
+      '/dentist-appointments',
+    );
   }
 
   res.status(201).json({ appointment_id: appointmentId, status: 'Pending', message: 'Appointment booked' });
@@ -110,26 +120,40 @@ router.get('/me', auth, role('patient'), async (req, res) => {
   res.json(await findAppointments(eq(appointments.patient_id, me(req).user_id)));
 });
 
-// GET /api/appointments?status=  (admin: all, dentist: only their own)
-router.get('/', auth, role('admin', 'dentist'), async (req, res) => {
+// GET /api/appointments?status=&date=  (staff: all, dentist: only their own)
+// date=YYYY-MM-DD gives one day, e.g. today's queue.
+router.get('/', auth, role('admin', 'dentist', 'receptionist', 'assistant'), async (req, res) => {
   const status = req.query.status ? String(req.query.status) : '';
   if (status && !appointmentStatus.enumValues.includes(status as AppointmentStatus)) {
     throw httpError(400, `Status must be one of: ${appointmentStatus.enumValues.join(', ')}`);
   }
+  const date = req.query.date ? String(req.query.date) : '';
+  if (date && !isDate(date)) throw httpError(400, 'Date must look like 2026-11-20');
   const user = me(req);
   res.json(
     await findAppointments(
       and(
         user.role === 'dentist' ? eq(schedules.dentist_id, Number(user.dentist_id)) : undefined,
         status ? eq(appointments.status, status as AppointmentStatus) : undefined,
+        date ? eq(schedules.schedule_date, date) : undefined,
       ),
     ),
   );
 });
 
-// PATCH /api/appointments/:id/cancel  (patient: own only, admin: any)
+// PATCH /api/appointments/:id/attend  (patient, own) -> "I will come" (answers the reminder)
+router.patch('/:id/attend', auth, role('patient'), async (req, res) => {
+  const id = toId(req.params.id, 'Appointment');
+  const [appt] = await db.select().from(appointments).where(eq(appointments.appointment_id, id));
+  if (!appt || appt.patient_id !== me(req).user_id) throw httpError(404, 'Appointment not found');
+  if (!['Pending', 'Confirmed'].includes(appt.status)) throw httpError(409, `A ${appt.status} appointment cannot be confirmed`);
+  await db.update(appointments).set({ patient_confirmed_at: sql`now()` }).where(eq(appointments.appointment_id, id));
+  res.json({ message: 'Thank you! The clinic knows you will come.' });
+});
+
+// PATCH /api/appointments/:id/cancel  (patient: own only, receptionist and admin: any)
 // Cancelling frees the slot again.
-router.patch('/:id/cancel', auth, role('patient', 'admin'), async (req, res) => {
+router.patch('/:id/cancel', auth, role('patient', 'admin', 'receptionist'), async (req, res) => {
   const id = toId(req.params.id, 'Appointment');
   const eventId = await db.transaction(async (tx) => {
     const [appt] = await tx.select().from(appointments).where(eq(appointments.appointment_id, id)).for('update');
@@ -149,31 +173,46 @@ router.patch('/:id/cancel', auth, role('patient', 'admin'), async (req, res) => 
   res.json({ message: 'Appointment cancelled' });
 });
 
-// PATCH /api/appointments/:id/status  (dentist: own only, admin: any)
-// body: { status: "Confirmed" | "Done" }
-router.patch('/:id/status', auth, role('dentist', 'admin'), async (req, res) => {
+// The visit flow: which status can follow which, and who may make the change.
+const FLOW: Record<string, { from: AppointmentStatus[]; roles: Role[] }> = {
+  Confirmed: { from: ['Pending'], roles: ['dentist', 'admin', 'receptionist'] },
+  'Checked In': { from: ['Pending', 'Confirmed'], roles: ['receptionist', 'admin'] }, // patient arrived, joins the queue
+  'In Progress': { from: ['Checked In'], roles: ['dentist', 'admin'] }, // dentist calls the patient in
+  Done: { from: ['Pending', 'Confirmed', 'Checked In', 'In Progress'], roles: ['dentist', 'admin'] },
+};
+
+// PATCH /api/appointments/:id/status  (dentist: own only)
+// body: { status: "Confirmed" | "Checked In" | "In Progress" | "Done" }
+router.patch('/:id/status', auth, role('dentist', 'admin', 'receptionist'), async (req, res) => {
   const { status } = req.body;
-  if (status !== 'Confirmed' && status !== 'Done') throw httpError(400, 'Status must be Confirmed or Done');
+  const step = FLOW[status];
+  if (!step) throw httpError(400, `Status must be one of: ${Object.keys(FLOW).join(', ')}`);
+  if (!step.roles.includes(me(req).role)) throw httpError(403, 'You are not allowed to do this');
   const id = toId(req.params.id, 'Appointment');
 
-  const allowed: Partial<Record<AppointmentStatus, AppointmentStatus[]>> = {
-    Pending: ['Confirmed', 'Done'],
-    Confirmed: ['Done'],
-  };
-
-  const [appt] = await db
-    .select({ status: appointments.status, dentist_id: schedules.dentist_id })
-    .from(appointments)
-    .innerJoin(schedules, eq(schedules.schedule_id, appointments.schedule_id))
-    .where(eq(appointments.appointment_id, id));
+  const [appt] = await findAppointments(eq(appointments.appointment_id, id));
   if (!appt) throw httpError(404, 'Appointment not found');
   if (me(req).role === 'dentist' && appt.dentist_id !== me(req).dentist_id) {
     throw httpError(403, 'This is not your appointment');
   }
-  if (!(allowed[appt.status] || []).includes(status)) {
+  if (!step.from.includes(appt.status)) {
     throw httpError(409, `Cannot change a ${appt.status} appointment to ${status}`);
   }
-  await db.update(appointments).set({ status }).where(eq(appointments.appointment_id, id));
+  if (status === 'Checked In' && appt.schedule_date !== new Date().toLocaleDateString('en-CA')) {
+    throw httpError(409, 'Patients can only be checked in on the day of their appointment');
+  }
+
+  await db
+    .update(appointments)
+    .set({ status, ...(status === 'Checked In' ? { checked_in_at: sql`now()` } : {}) })
+    .where(eq(appointments.appointment_id, id));
+  if (status === 'Checked In') {
+    await notify(
+      await dentistUserId(appt.dentist_id),
+      `${appt.patient_name} has checked in and is waiting (${appt.start_time.slice(0, 5)}, ${appt.service_name})`,
+      '/queue',
+    );
+  }
   res.json({ message: `Appointment marked ${status}` });
 });
 

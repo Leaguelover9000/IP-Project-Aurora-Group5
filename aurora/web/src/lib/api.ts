@@ -58,8 +58,10 @@ export async function api<T = unknown>(method: string, url: string, body?: unkno
 // ---------- menu for each role ----------
 export const HOME: Record<Role, string> = {
   patient: '/book',
-  dentist: '/dentist-schedule',
+  dentist: '/queue',
   admin: '/admin-appointments',
+  receptionist: '/queue',
+  assistant: '/queue',
 };
 export const MENUS: Record<Role, [string, string][]> = {
   patient: [
@@ -69,17 +71,37 @@ export const MENUS: Record<Role, [string, string][]> = {
     ['/dentists', 'Dentists & Services'],
   ],
   dentist: [
+    ['/queue', "Today's Queue"],
     ['/dentist-schedule', 'My Schedule'],
     ['/dentist-appointments', 'My Appointments'],
+    ['/inventory', 'Inventory'],
+  ],
+  receptionist: [
+    ['/queue', "Today's Queue"],
+    ['/admin-appointments', 'Appointments'],
+    ['/book', 'Book for Patient'],
+    ['/records', 'Patients'],
+  ],
+  assistant: [
+    ['/queue', "Today's Queue"],
+    ['/records', 'Patient Records'],
+    ['/inventory', 'Inventory'],
   ],
   admin: [
     ['/admin-appointments', 'Appointments'],
+    ['/queue', "Today's Queue"],
     ['/book', 'Book for Patient'],
     ['/records', 'Patient Records'],
     ['/admin-dentists', 'Dentists'],
     ['/admin-services', 'Services'],
+    ['/users', 'Users'],
+    ['/inventory', 'Inventory'],
+    ['/reports', 'Reports'],
   ],
 };
+
+// "Checked In" -> "CheckedIn", for CSS class names
+export const cls = (s: string) => s.replace(/\s+/g, '');
 
 // ---------- small helpers ----------
 // "2026-11-20" -> "Fri, Nov 20, 2026"
@@ -98,6 +120,9 @@ export function fmtTime(t: string) {
   const [h, m] = t.split(':').map(Number);
   return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
 }
+
+// a timestamp from the API ("2026-12-06T01:12:00Z") -> "Dec 6, 2026" in local time
+export const fmtStamp = (iso: string) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 export const fmtRange = (start: string, end: string) => `${fmtTime(start)} - ${fmtTime(end)}`;
 export const peso = (n: number | string) => '₱' + Number(n).toLocaleString('en-PH', { minimumFractionDigits: 2 });

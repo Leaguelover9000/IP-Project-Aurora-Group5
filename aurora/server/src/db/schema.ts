@@ -1,11 +1,32 @@
 // Dental Clinic Appointment System - database structure (PostgreSQL).
 // After changing this file, run:  npm run db:generate   (writes a migration into ./drizzle)
 // and then:                       npm run db:migrate    (applies it to the database)
-import { date, index, integer, numeric, pgEnum, pgTable, text, time, timestamp, varchar } from 'drizzle-orm/pg-core';
+import { boolean, date, index, integer, numeric, pgEnum, pgTable, text, time, timestamp, varchar } from 'drizzle-orm/pg-core';
 
-export const userRole = pgEnum('user_role', ['patient', 'dentist', 'admin']);
+export const userRole = pgEnum('user_role', ['patient', 'dentist', 'admin', 'receptionist', 'assistant']);
 export const slotStatus = pgEnum('slot_status', ['Open', 'Booked']);
-export const appointmentStatus = pgEnum('appointment_status', ['Pending', 'Confirmed', 'Cancelled', 'Done']);
+// Pending -> Confirmed -> Checked In (in the waiting queue) -> In Progress (with the dentist) -> Done
+export const appointmentStatus = pgEnum('appointment_status', [
+  'Pending',
+  'Confirmed',
+  'Cancelled',
+  'Done',
+  'Checked In',
+  'In Progress',
+]);
+export const toothCondition = pgEnum('tooth_condition', [
+  'Healthy',
+  'Caries',
+  'Missing',
+  'Filled',
+  'Crown',
+  'Fractured',
+  'Extracted',
+  'Root Canal',
+  'Impacted',
+]);
+export const planStatus = pgEnum('plan_status', ['Proposed', 'Approved', 'Declined', 'Completed']);
+export const inventoryReason = pgEnum('inventory_reason', ['Stock In', 'Used', 'Adjustment', 'Expired']);
 
 export const users = pgTable('users', {
   user_id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -14,6 +35,8 @@ export const users = pgTable('users', {
   password_hash: varchar({ length: 255 }).notNull(),
   phone: varchar({ length: 20 }),
   role: userRole().notNull().default('patient'),
+  active: boolean().notNull().default(true), // the admin can switch an account off instead of deleting it
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
 export const dentists = pgTable('dentists', {
@@ -53,6 +76,10 @@ export const appointments = pgTable(
     service_id: integer().notNull().references(() => services.service_id),
     status: appointmentStatus().notNull().default('Pending'),
     google_event_id: varchar({ length: 255 }),
+    reason: varchar({ length: 255 }), // the patient's chief complaint / reason for the visit
+    patient_confirmed_at: timestamp({ withTimezone: true, mode: 'string' }), // patient said "I will come"
+    reminder_sent_at: timestamp({ withTimezone: true, mode: 'string' }),
+    checked_in_at: timestamp({ withTimezone: true, mode: 'string' }), // arrival time = place in the waiting queue
     created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   },
   // Postgres does not index foreign keys on its own; these keep the joins fast.
@@ -75,7 +102,8 @@ export const patientRecords = pgTable('patient_records', {
   updated_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
-// EMR: what was found and done at each visit, written by the dentist.
+// EMR: one visit, written by the dentist: consultation (complaint, findings, diagnosis),
+// the procedure done, and what comes after (aftercare, follow-up).
 export const treatmentRecords = pgTable(
   'treatment_records',
   {
@@ -86,12 +114,115 @@ export const treatmentRecords = pgTable(
     dentist_id: integer().references(() => dentists.dentist_id, { onDelete: 'set null' }),
     visit_date: date({ mode: 'string' }).notNull(),
     teeth: varchar({ length: 100 }),
+    chief_complaint: text(),
+    findings: text(),
     diagnosis: text().notNull(),
-    treatment: text().notNull(),
+    treatment: text(), // the procedure done (empty if this visit was a consultation only)
+    consent_given: boolean().notNull().default(false),
+    materials_used: text(),
+    post_op_notes: text(),
+    aftercare: text(),
+    follow_up_date: date({ mode: 'string' }),
     notes: text(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
   },
   (t) => [index('idx_treatment_records_patient').on(t.patient_id)],
 );
 
+// EMR odontogram: every finding saved on a tooth, oldest first. The newest row per tooth is the
+// tooth's current state (no row = healthy), the older ones are its examination history.
+// Teeth use FDI numbers: 11-48 for adult teeth, 51-85 for baby teeth.
+export const toothFindings = pgTable(
+  'tooth_findings',
+  {
+    finding_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    patient_id: integer().notNull().references(() => users.user_id, { onDelete: 'cascade' }),
+    tooth: integer().notNull(),
+    condition: toothCondition().notNull(),
+    surfaces: varchar({ length: 5 }), // affected surfaces, e.g. "MO" (Mesial, Occlusal, Distal, Buccal, Lingual)
+    notes: varchar({ length: 255 }),
+    dentist_id: integer().references(() => dentists.dentist_id, { onDelete: 'set null' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_tooth_findings_patient').on(t.patient_id, t.tooth)],
+);
+
+// Treatment plan: the procedures the dentist recommends, with the estimated cost.
+// The patient approves or declines it; it is Completed when every item has been done.
+export const treatmentPlans = pgTable(
+  'treatment_plans',
+  {
+    plan_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    patient_id: integer().notNull().references(() => users.user_id, { onDelete: 'cascade' }),
+    dentist_id: integer().references(() => dentists.dentist_id, { onDelete: 'set null' }),
+    diagnosis: text().notNull(),
+    notes: text(),
+    status: planStatus().notNull().default('Proposed'),
+    decision_note: text(), // why it was declined, or what was agreed
+    decided_at: timestamp({ withTimezone: true, mode: 'string' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_treatment_plans_patient').on(t.patient_id)],
+);
+
+export const treatmentPlanItems = pgTable(
+  'treatment_plan_items',
+  {
+    item_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    plan_id: integer().notNull().references(() => treatmentPlans.plan_id, { onDelete: 'cascade' }),
+    service_id: integer().notNull().references(() => services.service_id),
+    tooth: integer(),
+    price: numeric({ precision: 8, scale: 2, mode: 'number' }).notNull(), // the service price when the plan was made
+    // set when the procedure is done, pointing at the visit where it was done
+    record_id: integer().references(() => treatmentRecords.record_id, { onDelete: 'set null' }),
+    done_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  (t) => [index('idx_treatment_plan_items_plan').on(t.plan_id)],
+);
+
+// In-app notifications (shown under the bell in the menu): reminders, "patient is ready", low stock...
+export const notifications = pgTable(
+  'notifications',
+  {
+    notification_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    user_id: integer().notNull().references(() => users.user_id, { onDelete: 'cascade' }),
+    message: varchar({ length: 255 }).notNull(),
+    link: varchar({ length: 255 }),
+    read_at: timestamp({ withTimezone: true, mode: 'string' }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_notifications_user').on(t.user_id)],
+);
+
+// Inventory: dental supplies and materials, with every stock change kept in inventory_transactions.
+export const inventoryItems = pgTable('inventory_items', {
+  item_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  name: varchar({ length: 100 }).notNull(),
+  category: varchar({ length: 50 }).notNull().default('Supplies'),
+  unit: varchar({ length: 20 }).notNull().default('pcs'),
+  quantity: integer().notNull().default(0),
+  reorder_level: integer().notNull().default(10), // at or below this the item is "low stock"
+  expiry_date: date({ mode: 'string' }),
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
+export const inventoryTransactions = pgTable(
+  'inventory_transactions',
+  {
+    txn_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    item_id: integer().notNull().references(() => inventoryItems.item_id, { onDelete: 'cascade' }),
+    change: integer().notNull(), // +10 restock, -2 used
+    quantity_after: integer().notNull(),
+    reason: inventoryReason().notNull(),
+    note: varchar({ length: 255 }),
+    user_id: integer().references(() => users.user_id, { onDelete: 'set null' }),
+    record_id: integer().references(() => treatmentRecords.record_id, { onDelete: 'set null' }), // used in this visit
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  (t) => [index('idx_inventory_transactions_item').on(t.item_id)],
+);
+
 export type AppointmentStatus = (typeof appointmentStatus.enumValues)[number];
+export type ToothCondition = (typeof toothCondition.enumValues)[number];
+export type PlanStatus = (typeof planStatus.enumValues)[number];
+export type Role = (typeof userRole.enumValues)[number];

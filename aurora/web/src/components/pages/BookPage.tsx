@@ -6,7 +6,7 @@ import { Page, useApiMutation, useUser } from '../Page';
 
 export default function BookPage() {
   return (
-    <Page roles={['patient', 'admin']}>
+    <Page roles={['patient', 'admin', 'receptionist']}>
       <Book />
     </Page>
   );
@@ -14,7 +14,7 @@ export default function BookPage() {
 
 function Book() {
   const user = useUser();
-  const isAdmin = user.role === 'admin';
+  const isAdmin = user.role !== 'patient'; // admin or receptionist booking for a patient
 
   // What the user picked. An empty value means "use the first one in the list".
   // ?dentist=2 (and, for the admin, ?patient=5) in the address preselects a dentist (patient).
@@ -23,6 +23,7 @@ function Book() {
   const [serviceId, setServiceId] = useState('');
   const [date, setDate] = useState<string | null>(null); // null = first date with open slots
   const [slotId, setSlotId] = useState<number | null>(null);
+  const [reason, setReason] = useState('');
 
   const patients = useQuery({
     queryKey: ['patients'],
@@ -50,10 +51,13 @@ function Book() {
   const slot = daySlots.find((s) => s.schedule_id === slotId) ?? null;
 
   const book = useApiMutation(
-    (body: { schedule_id: number; service_id: number; patient_id?: number }) => api<Message>('POST', '/appointments', body),
+    (body: { schedule_id: number; service_id: number; reason: string; patient_id?: number }) => api<Message>('POST', '/appointments', body),
     {
       success: 'Appointment booked! Status: Pending until the dentist confirms.',
-      onSuccess: () => setSlotId(null),
+      onSuccess: () => {
+        setSlotId(null);
+        setReason('');
+      },
       // refresh either way: the slot is taken now, or somebody else took it first
       refresh: [['schedule'], ['appointments']],
     },
@@ -163,6 +167,10 @@ function Book() {
             </div>
           </div>
         </div>
+        <div className="field" style={{ marginTop: 20, marginBottom: 0 }}>
+          <label>Reason for the visit (optional)</label>
+          <input maxLength={255} placeholder="e.g. Toothache on the lower left, bleeding gums" value={reason} onChange={(e) => setReason(e.target.value)} />
+        </div>
         {slot && (
           <div className="summary">
             <strong>{slot.doctor_name}</strong> on {fmtDate(slot.schedule_date)}, {fmtRange(slot.start_time, slot.end_time)}
@@ -179,6 +187,7 @@ function Book() {
             book.mutate({
               schedule_id: slot.schedule_id,
               service_id: service.service_id,
+              reason,
               ...(isAdmin ? { patient_id: Number(patient) } : {}),
             })
           }

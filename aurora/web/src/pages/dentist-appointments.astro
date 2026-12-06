@@ -6,5 +6,5 @@ import AppointmentsPage from '../components/pages/AppointmentsPage.tsx';
 <Layout title="My Appointments">
   <h1>My Appointments</h1>
   <p class="subtitle">Patients who booked with you. Confirm new bookings and mark them done after the visit.</p>
-  <AppointmentsPage client:only="react" role="dentist" />
+  <AppointmentsPage client:only="react" roles={['dentist']} />
 </Layout>

@@ -11,6 +11,11 @@ import scheduleRoutes from './routes/schedules.ts';
 import appointmentRoutes from './routes/appointments.ts';
 import patientRoutes from './routes/patients.ts';
 import recordRoutes from './routes/records.ts';
+import userRoutes from './routes/users.ts';
+import notificationRoutes from './routes/notifications.ts';
+import inventoryRoutes from './routes/inventory.ts';
+import reportRoutes from './routes/reports.ts';
+import { startReminderJob } from './notify.ts';
 
 const app = express();
 app.use(cors());
@@ -29,6 +34,10 @@ app.use('/api/schedules', scheduleRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/patients', patientRoutes);
 app.use('/api/records', recordRoutes);
+app.use('/api/users', userRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/inventory', inventoryRoutes);
+app.use('/api/reports', reportRoutes);
 
 // unknown /api/... address
 app.use('/api', (req, res) => {
@@ -80,6 +89,7 @@ async function start() {
   app.listen(config.port, () => {
     console.log(`Aurora API running at http://localhost:${config.port}`);
   });
+  startReminderJob();
 }
 
 start();

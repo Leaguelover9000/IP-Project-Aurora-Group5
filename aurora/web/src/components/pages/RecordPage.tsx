@@ -1,15 +1,22 @@
-// EMR: one patient's record - medical profile and treatment history.
-// The admin (from Patient Records) and dentists (from their appointments) open it as /record?id=<patient user_id> and can edit it.
-// A patient opens /record and sees their own record, read-only.
+// EMR: one patient's record - personal details and medical history, dental chart (odontogram),
+// treatment plans and visits.
+// Staff open it as /record?id=<patient user_id> (&visit=<appointment_id> from the queue); a patient opens /record.
+// What each role sees and changes:
+//   dentist, admin: everything      assistant: everything, read-only
+//   receptionist:   details, medical history and plans (no clinical notes or chart)
+//   patient:        their own details and history (can update them), chart, plans (approve/decline), visits
 import { useState, type SubmitEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { api, dateStr, fmtDate, fmtTime } from '../../lib/api';
-import type { PatientProfile, PatientRecord, TreatmentRecord } from '../../lib/types';
+import { api, dateStr, fmtDate, fmtStamp } from '../../lib/api';
+import type { PatientProfile, PatientRecord } from '../../lib/types';
 import { Page, useApiMutation, useUser } from '../Page';
+import Odontogram from '../record/Odontogram';
+import Plans from '../record/Plans';
+import Visits from '../record/Visits';
 
 export default function RecordPage() {
   return (
-    <Page roles={['patient', 'dentist', 'admin']}>
+    <Page roles={['patient', 'dentist', 'admin', 'receptionist', 'assistant']}>
       <RecordView />
     </Page>
   );
@@ -28,8 +35,10 @@ function age(birthDate: string) {
 function RecordView() {
   const user = useUser();
   const isStaff = user.role !== 'patient';
-  const back = user.role === 'admin' ? { href: '/records', label: 'All records' } : { href: '/dentist-appointments', label: 'My appointments' };
-  const [patientId] = useState(() => (isStaff ? Number(new URLSearchParams(location.search).get('id')) : user.user_id));
+  const clinical = user.role !== 'receptionist';
+  const [params] = useState(() => new URLSearchParams(location.search));
+  const patientId = isStaff ? Number(params.get('id')) : user.user_id;
+  const back = user.role === 'dentist' ? { href: '/queue', label: "Today's queue" } : { href: '/records', label: 'All patients' };
 
   const { data, isPending, error } = useQuery({
     queryKey: ['record', patientId],
@@ -66,25 +75,38 @@ function RecordView() {
           </div>
         </div>
         {isStaff && (
-          <a className="btn btn-sm" href={back.href}>
-            {back.label}
-          </a>
+          <div className="queue-actions">
+            {(user.role === 'admin' || user.role === 'receptionist') && (
+              <a className="btn btn-sm" href={`/book?patient=${patient.user_id}`}>
+                Book appointment
+              </a>
+            )}
+            <a className="btn btn-sm" href={back.href}>
+              {back.label}
+            </a>
+          </div>
         )}
         {profile?.allergies && (
           <div className="allergy-alert">
             <strong>Allergies:</strong> {profile.allergies}
           </div>
         )}
+        {profile?.medical_conditions && (
+          <div className="condition-alert">
+            <strong>Medical conditions:</strong> {profile.medical_conditions}
+          </div>
+        )}
       </div>
 
-      <ProfileCard patientId={patientId} profile={profile} canEdit={isStaff} />
-      {isStaff && <TreatmentForm patientId={patientId} visits={data.appointments} />}
-      <TreatmentList patientId={patientId} treatments={data.treatments} />
+      <ProfileCard patientId={patientId} name={patient.name} phone={patient.phone} profile={profile} canEdit={user.role !== 'assistant'} />
+      {clinical && <Odontogram patientId={patientId} findings={data.findings} canEdit={user.role === 'dentist' || user.role === 'admin'} />}
+      <Plans patientId={patientId} plans={data.plans} />
+      {clinical && <Visits patientId={patientId} data={data} startVisit={Number(params.get('visit')) || null} />}
     </>
   );
 }
 
-// ---------- medical profile ----------
+// ---------- personal details and medical history ----------
 const PROFILE_FIELDS = [
   'birth_date',
   'sex',
@@ -97,18 +119,33 @@ const PROFILE_FIELDS = [
   'medications',
   'notes',
 ] as const;
-type ProfileForm = Record<(typeof PROFILE_FIELDS)[number], string>;
+type ProfileForm = Record<(typeof PROFILE_FIELDS)[number] | 'name' | 'phone', string>;
 
-const toForm = (p: PatientProfile | null) =>
-  Object.fromEntries(PROFILE_FIELDS.map((k) => [k, p?.[k] ?? ''])) as ProfileForm;
+const toForm = (name: string, phone: string | null, p: PatientProfile | null) =>
+  ({ name, phone: phone ?? '', ...Object.fromEntries(PROFILE_FIELDS.map((k) => [k, p?.[k] ?? ''])) }) as ProfileForm;
 
-function ProfileCard({ patientId, profile, canEdit }: { patientId: number; profile: PatientProfile | null; canEdit: boolean }) {
+function ProfileCard({
+  patientId,
+  name,
+  phone,
+  profile,
+  canEdit,
+}: {
+  patientId: number;
+  name: string;
+  phone: string | null;
+  profile: PatientProfile | null;
+  canEdit: boolean;
+}) {
+  const user = useUser();
+  const seesNotes = user.role === 'dentist' || user.role === 'admin' || user.role === 'assistant';
+  const editsNotes = user.role === 'dentist' || user.role === 'admin';
   const [form, setForm] = useState<ProfileForm | null>(null); // null = viewing, not editing
 
   const save = useApiMutation((body: ProfileForm) => api('PUT', `/records/${patientId}`, body), {
-    success: 'Medical profile saved.',
+    success: 'Patient information saved.',
     onSuccess: () => setForm(null),
-    refresh: [['record', patientId], ['records']],
+    refresh: [['record', patientId], ['records'], ['patients']],
   });
 
   function submit(e: SubmitEvent) {
@@ -121,15 +158,15 @@ function ProfileCard({ patientId, profile, canEdit }: { patientId: number; profi
     return (
       <div className="card">
         <div className="card-head">
-          <h2>Medical profile</h2>
+          <h2>Personal details and medical history</h2>
           {canEdit && (
-            <button className="btn btn-sm" onClick={() => setForm(toForm(profile))}>
-              {profile ? 'Edit' : 'Fill in'}
+            <button className="btn btn-sm" onClick={() => setForm(toForm(name, phone, profile))}>
+              {profile ? 'Update' : 'Fill in'}
             </button>
           )}
         </div>
         {!profile && !canEdit ? (
-          <div className="empty">The clinic has not filled in your medical profile yet.</div>
+          <div className="empty">No details recorded yet.</div>
         ) : (
           <dl className="info">
             <div>
@@ -160,7 +197,7 @@ function ProfileCard({ patientId, profile, canEdit }: { patientId: number; profi
               <dt>Medications</dt>
               <dd>{show(profile?.medications)}</dd>
             </div>
-            {canEdit && (
+            {seesNotes && (
               <div className="wide">
                 <dt>Clinic notes</dt>
                 <dd>{show(profile?.notes)}</dd>
@@ -168,7 +205,7 @@ function ProfileCard({ patientId, profile, canEdit }: { patientId: number; profi
             )}
           </dl>
         )}
-        {profile && <div className="hint">Last updated {new Date(profile.updated_at).toLocaleString('en-US')}</div>}
+        {profile && <div className="hint">Last updated {fmtStamp(profile.updated_at)}</div>}
       </div>
     );
   }
@@ -176,8 +213,18 @@ function ProfileCard({ patientId, profile, canEdit }: { patientId: number; profi
   const set = (key: keyof ProfileForm) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
   return (
     <div className="card">
-      <h2>Medical profile</h2>
+      <h2>Personal details and medical history</h2>
       <form onSubmit={submit}>
+        <div className="row" style={{ marginBottom: 16 }}>
+          <div className="field">
+            <label>Full name</label>
+            <input required maxLength={100} value={form.name} onChange={set('name')} />
+          </div>
+          <div className="field">
+            <label>Phone</label>
+            <input maxLength={20} value={form.phone} onChange={set('phone')} />
+          </div>
+        </div>
         <div className="row" style={{ marginBottom: 16 }}>
           <div className="field">
             <label>Birth date</label>
@@ -228,144 +275,19 @@ function ProfileCard({ patientId, profile, canEdit }: { patientId: number; profi
           <label>Medications</label>
           <textarea rows={2} value={form.medications} onChange={set('medications')} />
         </div>
-        <div className="field">
-          <label>Clinic notes (not shown to the patient)</label>
-          <textarea rows={3} value={form.notes} onChange={set('notes')} />
-        </div>
+        {editsNotes && (
+          <div className="field">
+            <label>Clinic notes (not shown to the patient)</label>
+            <textarea rows={3} value={form.notes} onChange={set('notes')} />
+          </div>
+        )}
         <button className="btn btn-primary" disabled={save.isPending}>
-          Save profile
+          Save
         </button>{' '}
         <button type="button" className="btn" onClick={() => setForm(null)}>
           Cancel
         </button>
       </form>
-    </div>
-  );
-}
-
-// ---------- add a treatment ----------
-const EMPTY_TREATMENT = { appointment_id: '', visit_date: dateStr(), teeth: '', diagnosis: '', treatment: '', notes: '' };
-
-function TreatmentForm({ patientId, visits }: { patientId: number; visits: PatientRecord['appointments'] }) {
-  const [form, setForm] = useState(EMPTY_TREATMENT);
-  const add = useApiMutation(
-    (f: typeof form) => api('POST', `/records/${patientId}/treatments`, { ...f, appointment_id: f.appointment_id || null }),
-    { success: 'Treatment added.', onSuccess: () => setForm(EMPTY_TREATMENT), refresh: [['record', patientId], ['records']] },
-  );
-
-  // only visits that already happened can have a treatment
-  const pastVisits = visits.filter((v) => v.schedule_date <= dateStr());
-
-  function submit(e: SubmitEvent) {
-    e.preventDefault();
-    add.mutate(form);
-  }
-  const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
-  // picking an appointment also fills in its date
-  function pickVisit(id: string) {
-    const v = pastVisits.find((x) => String(x.appointment_id) === id);
-    setForm({ ...form, appointment_id: id, visit_date: v ? v.schedule_date : form.visit_date });
-  }
-
-  return (
-    <div className="card">
-      <h2>Add treatment</h2>
-      <form onSubmit={submit}>
-        <div className="row" style={{ marginBottom: 16 }}>
-          <div className="field">
-            <label>Appointment</label>
-            <select value={form.appointment_id} onChange={(e) => pickVisit(e.target.value)}>
-              <option value="">None (walk-in or other)</option>
-              {pastVisits.map((v) => (
-                <option key={v.appointment_id} value={v.appointment_id}>
-                  {fmtDate(v.schedule_date)} {fmtTime(v.start_time)} - {v.service_name} ({v.doctor_name})
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="field" style={{ maxWidth: 200 }}>
-            <label>Visit date</label>
-            <input type="date" required max={dateStr()} value={form.visit_date} onChange={set('visit_date')} />
-          </div>
-          <div className="field" style={{ maxWidth: 200 }}>
-            <label>Teeth</label>
-            <input maxLength={100} placeholder="e.g. 36, 46" value={form.teeth} onChange={set('teeth')} />
-          </div>
-        </div>
-        <div className="field">
-          <label>Diagnosis</label>
-          <textarea rows={2} required value={form.diagnosis} onChange={set('diagnosis')} />
-        </div>
-        <div className="field">
-          <label>Treatment done</label>
-          <textarea rows={2} required value={form.treatment} onChange={set('treatment')} />
-        </div>
-        <div className="field">
-          <label>Notes / follow-up</label>
-          <textarea rows={2} value={form.notes} onChange={set('notes')} />
-        </div>
-        <button className="btn btn-primary" disabled={add.isPending}>
-          Add treatment
-        </button>
-      </form>
-    </div>
-  );
-}
-
-// ---------- treatment history ----------
-function TreatmentList({ patientId, treatments }: { patientId: number; treatments: TreatmentRecord[] }) {
-  const user = useUser();
-  const remove = useApiMutation((id: number) => api('DELETE', `/records/treatments/${id}`), {
-    success: 'Treatment removed.',
-    refresh: [['record', patientId], ['records']],
-  });
-  const canRemove = (t: TreatmentRecord) => user.role === 'admin' || (user.role === 'dentist' && t.dentist_id === user.dentist_id);
-
-  return (
-    <div className="card">
-      <h2>Treatment history</h2>
-      {treatments.length === 0 ? (
-        <div className="empty">No treatments recorded yet.</div>
-      ) : (
-        treatments.map((t) => (
-          <div key={t.record_id} className="visit">
-            <div className="visit-head">
-              <div>
-                <strong>{fmtDate(t.visit_date)}</strong>
-                <span className="hint">
-                  {' · '}
-                  {[t.service_name, t.doctor_name ?? 'Dentist removed', t.teeth && `Teeth ${t.teeth}`].filter(Boolean).join(' · ')}
-                </span>
-              </div>
-              {canRemove(t) && (
-                <button
-                  className="btn btn-sm btn-danger"
-                  disabled={remove.isPending}
-                  onClick={() => confirm('Remove this treatment from the record?') && remove.mutate(t.record_id)}
-                >
-                  Remove
-                </button>
-              )}
-            </div>
-            <dl className="info">
-              <div>
-                <dt>Diagnosis</dt>
-                <dd>{t.diagnosis}</dd>
-              </div>
-              <div>
-                <dt>Treatment</dt>
-                <dd>{t.treatment}</dd>
-              </div>
-              {t.notes && (
-                <div className="wide">
-                  <dt>Notes</dt>
-                  <dd>{t.notes}</dd>
-                </div>
-              )}
-            </dl>
-          </div>
-        ))
-      )}
     </div>
   );
 }

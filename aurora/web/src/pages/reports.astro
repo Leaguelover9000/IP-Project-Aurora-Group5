@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import ReportsPage from '../components/pages/ReportsPage.tsx';
+---
+
+<Layout title="Reports">
+  <h1>Reports</h1>
+  <p class="subtitle">How the clinic is doing: appointments, patients, treatment plans, dental findings and inventory.</p>
+  <ReportsPage client:only="react" />
+</Layout>

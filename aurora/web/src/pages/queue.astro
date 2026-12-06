@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import QueuePage from '../components/pages/QueuePage.tsx';
+---
+
+<Layout title="Today's Queue">
+  <h1>Today's Queue</h1>
+  <p class="subtitle">Patients expected today, the waiting room in order of arrival, and who is with the dentist.</p>
+  <QueuePage client:only="react" />
+</Layout>

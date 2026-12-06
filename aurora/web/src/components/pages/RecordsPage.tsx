@@ -1,15 +1,15 @@
-// EMR: every patient's record, and adding walk-in patients (admin only; dentists open records from their appointments).
+// EMR: every patient's record (admin, receptionist, assistant), and registering walk-in patients (front desk).
+// Dentists open records from their appointments and the queue.
 import { useState, type SubmitEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, fmtDate } from '../../lib/api';
 import type { RecordListItem } from '../../lib/types';
-import { Page, useApiMutation } from '../Page';
+import { Page, useApiMutation, useUser } from '../Page';
 import { DataTable } from '../ui';
 
 export default function RecordsPage() {
   return (
-    <Page roles={['admin']}>
-      <AddPatient />
+    <Page roles={['admin', 'receptionist', 'assistant']}>
       <Records />
     </Page>
   );
@@ -61,6 +61,7 @@ function AddPatient() {
 }
 
 function Records() {
+  const front = useUser().role !== 'assistant';
   const [search, setSearch] = useState('');
   const { data = [], isPending, error } = useQuery({
     queryKey: ['records'],
@@ -71,6 +72,8 @@ function Records() {
   const shown = q ? data.filter((p) => `${p.name} ${p.email} ${p.phone ?? ''}`.toLowerCase().includes(q)) : data;
 
   return (
+    <>
+    {front && <AddPatient />}
     <div className="card">
       <div className="row" style={{ marginBottom: 14 }}>
         <div className="field" style={{ maxWidth: 320 }}>
@@ -96,13 +99,16 @@ function Records() {
               <a className="btn btn-sm btn-primary" href={`/record?id=${p.user_id}`}>
                 Open record
               </a>
-              <a className="btn btn-sm" href={`/book?patient=${p.user_id}`}>
-                Book
-              </a>
+              {front && (
+                <a className="btn btn-sm" href={`/book?patient=${p.user_id}`}>
+                  Book
+                </a>
+              )}
             </td>
           </tr>
         ))}
       />
     </div>
+    </>
   );
 }

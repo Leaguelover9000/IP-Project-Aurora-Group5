@@ -123,6 +123,12 @@ function Login() {
         <button className="btn btn-sm" onClick={() => fill('santos@clinic.com', 'dentist123')}>
           Dentist
         </button>{' '}
+        <button className="btn btn-sm" onClick={() => fill('reception@clinic.com', 'staff123')}>
+          Receptionist
+        </button>{' '}
+        <button className="btn btn-sm" onClick={() => fill('assistant@clinic.com', 'staff123')}>
+          Assistant
+        </button>{' '}
         <button className="btn btn-sm" onClick={() => fill('admin@clinic.com', 'admin123')}>
           Admin
         </button>

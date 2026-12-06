@@ -1,7 +1,8 @@
 // Small pieces shared by the pages.
 import type { ReactNode } from 'react';
+import { cls } from '../lib/api';
 
-export const Badge = ({ status }: { status: string }) => <span className={`badge ${status}`}>{status}</span>;
+export const Badge = ({ status }: { status: string }) => <span className={`badge ${cls(status)}`}>{status}</span>;
 
 // A table inside a card, with "loading", error and empty states.
 export function DataTable({
@@ -42,4 +43,4 @@ export function DataTable({
   );
 }
 
-export const STATUS_FILTERS = ['Pending', 'Confirmed', 'Done', 'Cancelled'] as const;
+export const STATUS_FILTERS = ['Pending', 'Confirmed', 'Checked In', 'In Progress', 'Done', 'Cancelled'] as const;

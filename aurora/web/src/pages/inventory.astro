@@ -1,0 +1,10 @@
+---
+import Layout from '../layouts/Layout.astro';
+import InventoryPage from '../components/pages/InventoryPage.tsx';
+---
+
+<Layout title="Inventory">
+  <h1>Inventory</h1>
+  <p class="subtitle">Dental supplies and materials: what is in stock, what is running low or expiring, and every change.</p>
+  <InventoryPage client:only="react" />
+</Layout>

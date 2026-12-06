@@ -5,7 +5,22 @@ import bcrypt from 'bcryptjs';
 import { count, sql } from 'drizzle-orm';
 import { config } from '../config.ts';
 import { db, pool } from './index.ts';
-import { appointments, dentists, patientRecords, schedules, services, treatmentRecords, users } from './schema.ts';
+import {
+  appointments,
+  dentists,
+  inventoryItems,
+  inventoryTransactions,
+  notifications,
+  patientRecords,
+  schedules,
+  services,
+  toothFindings,
+  treatmentPlanItems,
+  treatmentPlans,
+  treatmentRecords,
+  users,
+  type Role,
+} from './schema.ts';
 import { toTime } from '../utils.ts';
 
 function ymd(date: Date) {
@@ -17,8 +32,8 @@ async function main() {
   if (!config.databaseUrl) throw new Error('DATABASE_URL is not set in server/.env');
 
   if (process.argv.includes('--reset')) {
-    // users and services are the roots; CASCADE empties the tables that point at them
-    await db.execute(sql`TRUNCATE ${users}, ${services} RESTART IDENTITY CASCADE`);
+    // users, services and inventory items are the roots; CASCADE empties the tables that point at them
+    await db.execute(sql`TRUNCATE ${users}, ${services}, ${inventoryItems} RESTART IDENTITY CASCADE`);
     console.log('Deleted all data.');
   }
 
@@ -31,7 +46,7 @@ async function main() {
 
   // ---- sample users ----
   const hash = (pw: string) => bcrypt.hashSync(pw, 10);
-  const addUser = async (name: string, email: string, pw: string, phone: string, role: 'patient' | 'dentist' | 'admin') => {
+  const addUser = async (name: string, email: string, pw: string, phone: string, role: Role) => {
     const [u] = await db
       .insert(users)
       .values({ name, email, password_hash: hash(pw), phone, role })
@@ -39,9 +54,12 @@ async function main() {
     return u.user_id;
   };
 
-  await addUser('Clinic Admin', 'admin@clinic.com', 'admin123', '0917-000-0001', 'admin');
+  const adminId = await addUser('Clinic Admin', 'admin@clinic.com', 'admin123', '0917-000-0001', 'admin');
+  await addUser('Rina Reception', 'reception@clinic.com', 'staff123', '0917-000-0004', 'receptionist');
+  await addUser('Ben Assistant', 'assistant@clinic.com', 'staff123', '0917-000-0005', 'assistant');
   const pedroId = await addUser('Pedro Dela Cruz', 'patient@example.com', 'patient123', '0917-000-0002', 'patient');
-  await addUser('Lea Mercado', 'lea@example.com', 'patient123', '0917-000-0003', 'patient');
+  const leaId = await addUser('Lea Mercado', 'lea@example.com', 'patient123', '0917-000-0003', 'patient');
+  const marcoId = await addUser('Marco Villanueva', 'marco@example.com', 'patient123', '0917-000-0006', 'patient');
 
   const dentistsData = [
     ['Dr. Maria Santos', 'santos@clinic.com', 'General Dentistry'],
@@ -84,17 +102,32 @@ async function main() {
   }
   await db.insert(schedules).values(rows);
 
-  // ---- sample EMR: Pedro had a cleaning with Dr. Santos a week ago ----
-  const lastWeek = new Date();
-  lastWeek.setDate(lastWeek.getDate() - 7);
-  const [pastSlot] = await db
-    .insert(schedules)
-    .values({ dentist_id: dentistIds[0], schedule_date: ymd(lastWeek), start_time: '10:00:00', end_time: '10:30:00', status: 'Booked' })
-    .returning({ schedule_id: schedules.schedule_id });
-  const [pastAppt] = await db
-    .insert(appointments)
-    .values({ patient_id: pedroId, schedule_id: pastSlot.schedule_id, service_id: serviceIds[1].service_id, status: 'Done' })
-    .returning({ appointment_id: appointments.appointment_id });
+  // ---- sample clinic history ----
+  const daysAgo = (n: number) => {
+    const d = new Date();
+    d.setDate(d.getDate() - n);
+    return d;
+  };
+  const santos = dentistIds[0];
+  const [consultation, cleaning, extraction, filling] = serviceIds.map((s) => s.service_id);
+  const santosUser = (await db.select({ user_id: dentists.user_id }).from(dentists).where(sql`${dentists.dentist_id} = ${santos}`))[0].user_id;
+
+  // books a (past or today's) slot directly, without the booking rules
+  async function visit(patientId: number, dentistId: number, date: Date, start: string, serviceId: number, status: 'Done' | 'Confirmed' | 'Checked In', extra = {}) {
+    const startMin = +start.slice(0, 2) * 60 + +start.slice(3, 5);
+    const [slot] = await db
+      .insert(schedules)
+      .values({ dentist_id: dentistId, schedule_date: ymd(date), start_time: toTime(startMin), end_time: toTime(startMin + 30), status: 'Booked' })
+      .returning({ schedule_id: schedules.schedule_id });
+    const [appt] = await db
+      .insert(appointments)
+      .values({ patient_id: patientId, schedule_id: slot.schedule_id, service_id: serviceId, status, ...extra })
+      .returning({ appointment_id: appointments.appointment_id });
+    return appt.appointment_id;
+  }
+
+  // Pedro: cleaning with Dr. Santos a week ago, a full odontogram, one approved and one proposed plan
+  const pedroVisit = await visit(pedroId, santos, daysAgo(7), '10:00', cleaning, 'Done');
   await db.insert(patientRecords).values({
     patient_id: pedroId,
     birth_date: '1995-03-12',
@@ -109,20 +142,95 @@ async function main() {
   });
   await db.insert(treatmentRecords).values({
     patient_id: pedroId,
-    appointment_id: pastAppt.appointment_id,
-    dentist_id: dentistIds[0],
-    visit_date: ymd(lastWeek),
-    teeth: '36, 46',
-    diagnosis: 'Plaque and mild gingivitis on the lower molars.',
+    appointment_id: pedroVisit,
+    dentist_id: santos,
+    visit_date: ymd(daysAgo(7)),
+    teeth: '16, 36, 46',
+    chief_complaint: 'Bleeding gums when brushing; sensitivity on the upper right.',
+    findings: 'Plaque and calculus on the lower molars. Cavity on the biting surface of 16. Old filling on 36 is worn.',
+    diagnosis: 'Mild gingivitis. Dental caries on 16.',
     treatment: 'Scaling and polishing. Showed proper flossing.',
-    notes: 'Come back in 6 months for the next cleaning.',
+    consent_given: true,
+    post_op_notes: 'Slight gum bleeding after scaling, stopped before leaving.',
+    aftercare: 'Rinse with warm salt water twice a day for 3 days. Floss daily.',
+    notes: 'Filling for 16 and 36 planned (see treatment plan).',
   });
+  const when = (n: number) => daysAgo(n).toISOString();
+  await db.insert(toothFindings).values([
+    { patient_id: pedroId, tooth: 36, condition: 'Caries', surfaces: 'MO', notes: 'First seen', dentist_id: santos, created_at: when(700) },
+    { patient_id: pedroId, tooth: 36, condition: 'Filled', surfaces: 'MO', notes: 'Composite filling', dentist_id: santos, created_at: when(690) },
+    { patient_id: pedroId, tooth: 48, condition: 'Extracted', notes: 'Extracted in 2019', dentist_id: santos, created_at: when(400) },
+    { patient_id: pedroId, tooth: 26, condition: 'Crown', dentist_id: santos, created_at: when(300) },
+    { patient_id: pedroId, tooth: 46, condition: 'Root Canal', dentist_id: santos, created_at: when(300) },
+    { patient_id: pedroId, tooth: 16, condition: 'Caries', surfaces: 'O', notes: 'Small cavity', dentist_id: santos, created_at: when(7) },
+    { patient_id: pedroId, tooth: 38, condition: 'Impacted', notes: 'Partly erupted, seen on X-ray', dentist_id: santos, created_at: when(7) },
+  ]);
+  const [approved] = await db
+    .insert(treatmentPlans)
+    .values({ patient_id: pedroId, dentist_id: santos, diagnosis: 'Caries on 16, worn filling on 36', status: 'Approved', decided_at: when(7), created_at: when(7), decision_note: 'Agreed at the clinic' })
+    .returning({ plan_id: treatmentPlans.plan_id });
+  const [proposed] = await db
+    .insert(treatmentPlans)
+    .values({ patient_id: pedroId, dentist_id: santos, diagnosis: 'Impacted wisdom tooth 38', notes: 'Removal recommended before it pushes on 37.', created_at: when(7) })
+    .returning({ plan_id: treatmentPlans.plan_id });
+  await db.insert(treatmentPlanItems).values([
+    { plan_id: approved.plan_id, service_id: filling, tooth: 16, price: 1200 },
+    { plan_id: approved.plan_id, service_id: filling, tooth: 36, price: 1200 },
+    { plan_id: proposed.plan_id, service_id: consultation, price: 500 },
+    { plan_id: proposed.plan_id, service_id: extraction, tooth: 38, price: 1000 },
+  ]);
+
+  // Marco: seen 3 weeks ago, the dentist asked for a follow-up that nobody has booked yet
+  const marcoVisit = await visit(marcoId, dentistIds[1], daysAgo(21), '14:00', consultation, 'Done');
+  await db.insert(treatmentRecords).values({
+    patient_id: marcoId,
+    appointment_id: marcoVisit,
+    dentist_id: dentistIds[1],
+    visit_date: ymd(daysAgo(21)),
+    chief_complaint: 'Wants to straighten the front teeth.',
+    findings: 'Crowding of the lower incisors.',
+    diagnosis: 'Mild crowding, lower arch.',
+    follow_up_date: ymd(daysAgo(-5)),
+    notes: 'Come back for impressions and a braces plan.',
+  });
+
+  // today's queue: Lea is waiting, Pedro is expected next
+  await visit(leaId, santos, daysAgo(0), '09:00', consultation, 'Checked In', {
+    reason: 'Toothache on the lower left',
+    checked_in_at: new Date(Date.now() - 10 * 60000).toISOString(),
+  });
+  await visit(pedroId, santos, daysAgo(0), '09:30', filling, 'Confirmed', {
+    reason: 'Filling for 16 and 36',
+    patient_confirmed_at: when(1),
+  });
+
+  // ---- sample notifications ----
+  await db.insert(notifications).values([
+    { user_id: santosUser, message: 'Lea Mercado has checked in and is waiting (09:00, Consultation)', link: '/queue' },
+    { user_id: pedroId, message: 'A new treatment plan (estimated ₱1,500) is ready for you to review.', link: '/record' },
+  ]);
+
+  // ---- sample inventory (with the starting stock in the history) ----
+  const items = [
+    { name: 'Lidocaine 2% cartridge', category: 'Anesthetics', unit: 'cartridges', quantity: 40, reorder_level: 20, expiry_date: ymd(daysAgo(-240)) },
+    { name: 'Composite resin A2', category: 'Restorative', unit: 'syringes', quantity: 3, reorder_level: 5, expiry_date: ymd(daysAgo(-400)) },
+    { name: 'Alginate impression material', category: 'Restorative', unit: 'packs', quantity: 6, reorder_level: 3, expiry_date: ymd(daysAgo(-20)) },
+    { name: 'Nitrile gloves (M)', category: 'Protective', unit: 'boxes', quantity: 12, reorder_level: 5, expiry_date: null },
+    { name: 'Face masks', category: 'Protective', unit: 'boxes', quantity: 4, reorder_level: 5, expiry_date: null },
+    { name: 'Cotton rolls', category: 'Supplies', unit: 'packs', quantity: 30, reorder_level: 10, expiry_date: null },
+  ];
+  for (const it of items) {
+    const [row] = await db.insert(inventoryItems).values(it).returning({ item_id: inventoryItems.item_id });
+    await db.insert(inventoryTransactions).values({ item_id: row.item_id, change: it.quantity, quantity_after: it.quantity, reason: 'Stock In', note: 'Starting stock', user_id: adminId });
+  }
 
   console.log(`Sample data added (${rows.length} open time slots).`);
   console.log('\nDemo logins:');
-  console.log('  Admin   admin@clinic.com     / admin123');
-  console.log('  Dentist santos@clinic.com    / dentist123  (also reyes@, cruz@)');
-  console.log('  Patient patient@example.com  / patient123');
+  console.log('  Admin        admin@clinic.com      / admin123');
+  console.log('  Receptionist reception@clinic.com  / staff123');
+  console.log('  Assistant    assistant@clinic.com  / staff123');
+  console.log('  Dentist      santos@clinic.com     / dentist123  (also reyes@, cruz@)');
+  console.log('  Patient      patient@example.com   / patient123  (also lea@, marco@example.com)');
 }
 
 try {

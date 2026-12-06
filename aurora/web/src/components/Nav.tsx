@@ -1,6 +1,7 @@
 // The top menu. It shows the links for the logged-in user's role.
 import { useEffect, useState } from 'react';
 import { HOME, MENUS, getAuth, logout } from '../lib/api';
+import Bell from './Bell';
 
 const KEY = 'aurora-nav-collapsed';
 
@@ -50,6 +51,7 @@ export default function Nav() {
             ))}
           </nav>
           <div className="who">
+            <Bell />
             <span>
               <strong>{user.name}</strong> ({user.role})
             </span>

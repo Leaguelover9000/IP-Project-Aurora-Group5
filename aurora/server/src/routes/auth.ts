@@ -39,6 +39,7 @@ router.post('/login', async (req, res) => {
   if (!user || !(await bcrypt.compare(String(password), user.password_hash))) {
     throw httpError(401, 'Wrong email or password');
   }
+  if (!user.active) throw httpError(403, 'This account has been switched off. Please contact the clinic.');
 
   let dentistId = null;
   if (user.role === 'dentist') {
@@ -59,6 +60,17 @@ router.get('/me', auth, async (req, res) => {
     .where(eq(users.user_id, me(req).user_id));
   if (!user) throw httpError(404, 'User not found');
   res.json({ ...user, dentist_id: me(req).dentist_id });
+});
+
+// PUT /api/auth/me  -> change my own name and phone
+router.put('/me', auth, async (req, res) => {
+  const name = String(req.body.name ?? '').trim();
+  if (!name) throw httpError(400, 'Name is required');
+  if (name.length > 100) throw httpError(400, 'Name must be at most 100 characters');
+  const phone = String(req.body.phone ?? '').trim();
+  if (phone.length > 20) throw httpError(400, 'Phone must be at most 20 characters');
+  await db.update(users).set({ name, phone: phone || null }).where(eq(users.user_id, me(req).user_id));
+  res.json({ message: 'Your details were saved' });
 });
 
 export default router;
