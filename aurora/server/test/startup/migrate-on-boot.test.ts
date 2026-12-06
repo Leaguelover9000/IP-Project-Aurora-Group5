@@ -10,12 +10,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import pg from 'pg';
 import { useThrowawayDatabase } from '../harness.ts';
 
 const serverDir = path.resolve(import.meta.dirname, '../../');
+
+// The migration set the server has to record: the entries committed in the journal beside the SQL
+// files. Read from the migrations themselves rather than from the server's own output, so a new
+// migration added by later work needs no edit here — and a server that skipped one still fails.
+const journal = JSON.parse(fs.readFileSync(path.resolve(serverDir, 'drizzle/meta/_journal.json'), 'utf8')) as {
+  entries: unknown[];
+};
+const COMMITTED_MIGRATIONS = journal.entries.length;
+assert.ok(COMMITTED_MIGRATIONS >= 4, `expected the four committed migrations at least, found ${COMMITTED_MIGRATIONS}`);
 
 // Hand-written from the spec's fixed sequence — configuration, then the Integration summary, then
 // migrations, then the database answering, then the listener, then the background job. One line
@@ -184,7 +194,7 @@ test('an empty database starts and serves with no manual migration command', asy
 
     // The schema the request just wrote into came from the server's own boot.
     assert.equal(await count(url, 'public.users'), 1);
-    assert.equal(await count(url, 'drizzle.__drizzle_migrations'), 4);
+    assert.equal(await count(url, 'drizzle.__drizzle_migrations'), COMMITTED_MIGRATIONS);
   } finally {
     await server.stop();
   }
@@ -216,7 +226,7 @@ test('restarting an already up-to-date database is a no-op that still starts cle
   await first.stop();
 
   const versionsAfterFirstBoot = await count(url, 'drizzle.__drizzle_migrations');
-  assert.equal(versionsAfterFirstBoot, 4);
+  assert.equal(versionsAfterFirstBoot, COMMITTED_MIGRATIONS);
 
   const secondPort = await freePort();
   const second = startServer(url, secondPort);
