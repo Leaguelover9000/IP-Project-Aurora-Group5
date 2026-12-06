@@ -1,7 +1,7 @@
 // Dental Clinic Appointment System - database structure (PostgreSQL).
 // After changing this file, run:  npm run db:generate   (writes a migration into ./drizzle)
 // and then:                       npm run db:migrate    (applies it to the database)
-import { boolean, date, index, integer, numeric, pgEnum, pgTable, text, time, timestamp, varchar } from 'drizzle-orm/pg-core';
+import { boolean, date, index, integer, numeric, pgEnum, pgTable, text, time, timestamp, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 
 export const userRole = pgEnum('user_role', ['patient', 'dentist', 'admin', 'receptionist', 'assistant']);
 export const slotStatus = pgEnum('slot_status', ['Open', 'Booked']);
@@ -27,6 +27,9 @@ export const toothCondition = pgEnum('tooth_condition', [
 ]);
 export const planStatus = pgEnum('plan_status', ['Proposed', 'Approved', 'Declined', 'Completed']);
 export const inventoryReason = pgEnum('inventory_reason', ['Stock In', 'Used', 'Adjustment', 'Expired']);
+// Where one Calendar Binding believes one appointment stands. `failed` means the command is still
+// due, so the next lifecycle touch retries it; `deleted` never comes back.
+export const providerState = pgEnum('provider_state', ['pending', 'created', 'failed', 'deleted']);
 
 export const users = pgTable('users', {
   user_id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -84,6 +87,28 @@ export const appointments = pgTable(
   },
   // Postgres does not index foreign keys on its own; these keep the joins fast.
   (t) => [index('idx_appointments_schedule').on(t.schedule_id), index('idx_appointments_patient').on(t.patient_id)],
+);
+
+// Calendar bookkeeping: one Provider State row per (appointment, provider).
+// A missing row is a normal state, not an error: it means the provider was never asked about this
+// appointment — the appointment was booked before the row table existed, or that provider is off.
+// appointments.google_event_id stays the Google adapter's source of truth and is kept in step, so the
+// rows are additive and in-flight bookings need no backfill.
+export const providerStates = pgTable(
+  'provider_states',
+  {
+    provider_state_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    appointment_id: integer()
+      .notNull()
+      .references(() => appointments.appointment_id, { onDelete: 'cascade' }),
+    provider: varchar({ length: 50 }).notNull(), // the Calendar Binding's name, e.g. "google"
+    external_identity: text(), // the event id for Google; path and etag for Baikal
+    state: providerState().notNull(),
+    last_error: text(), // why the last attempt failed, kept while the command is still due
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('idx_provider_states_appointment_provider').on(t.appointment_id, t.provider)],
 );
 
 // EMR: the patient's medical profile. One row per patient, created the first time it is saved.
@@ -226,3 +251,4 @@ export type AppointmentStatus = (typeof appointmentStatus.enumValues)[number];
 export type ToothCondition = (typeof toothCondition.enumValues)[number];
 export type PlanStatus = (typeof planStatus.enumValues)[number];
 export type Role = (typeof userRole.enumValues)[number];
+export type ProviderState = (typeof providerState.enumValues)[number];
