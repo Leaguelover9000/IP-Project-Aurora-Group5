@@ -63,9 +63,9 @@ let shuttingDown = false;
  * refused), the background job goes (nothing new is started), and what was already accepted is given
  * the drain bound to finish. Then the pool closes and the process leaves on its own, with code 0.
  *
- * The exit that follows is the signal that this worked, so nothing here calls
- * process.exit: a handle left behind would keep the process up and be visible as a redeploy that
- * hangs instead of one that rolls.
+ * Nothing here calls process.exit: the exit that follows is itself the proof that nothing was left
+ * running. A handle left behind keeps the process up, which shows as a redeploy that hangs instead
+ * of one that rolls.
  */
 function beginShutdown(server: Server, signal: NodeJS.Signals): void {
   if (shuttingDown) return; // a second signal does not restart a drain already running
@@ -151,9 +151,7 @@ async function start(): Promise<void> {
   try {
     server = await new Promise<Server>((resolve, reject) => {
       // Express 5 hands a listen failure (a port in use, say) to this callback instead of throwing.
-      const listener = app.listen(config.port, (error?: Error) =>
-        error ? reject(error) : resolve(listener),
-      );
+      const listener = app.listen(config.port, (error?: Error) => (error ? reject(error) : resolve(listener)));
     });
   } catch (err) {
     return fail(5, 'Listener', `could not be opened: ${failureReason(err)}`, [
