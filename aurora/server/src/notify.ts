@@ -126,8 +126,20 @@ export async function sendReminders() {
 }
 
 // Runs sendReminders now and then every REMINDER_INTERVAL_MINUTES while the server is up.
+//
+// The interval is held in a live handle on purpose. Shutdown clears it (stopReminderJob), and because
+// a live timer keeps the event loop busy, a process that leaves on its own — rather than being told
+// to exit — is the evidence that nothing was left running behind it.
+let reminderTimer: NodeJS.Timeout | null = null;
+
 export function startReminderJob() {
   const run = () => sendReminders().catch((err) => console.error('Reminder job failed:', err));
   run();
-  setInterval(run, config.reminderIntervalMinutes * 60 * 1000).unref();
+  reminderTimer = setInterval(run, config.reminderIntervalMinutes * 60 * 1000);
+}
+
+/** Stops the reminder job. Called once, when the process is shutting down. */
+export function stopReminderJob() {
+  if (reminderTimer) clearInterval(reminderTimer);
+  reminderTimer = null;
 }

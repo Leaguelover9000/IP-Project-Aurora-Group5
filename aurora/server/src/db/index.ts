@@ -12,4 +12,10 @@ export const pool = new pg.Pool({
   options: `-c TimeZone=${config.clinicTimezone}`,
 });
 
+// A backend that disappears under an idle client (a database restart, a failover, an administrator
+// terminating the connection) arrives as an 'error' event on the pool. Without a listener an emitted
+// 'error' on an EventEmitter ends the process, so this is what turns a database outage into a report
+// from the health endpoint instead of a crash.
+pool.on('error', (error) => console.error('Database pool: connection lost:', error.message));
+
 export const db = drizzle({ client: pool, schema });
