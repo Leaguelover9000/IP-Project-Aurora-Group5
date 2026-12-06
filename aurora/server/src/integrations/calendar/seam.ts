@@ -4,6 +4,7 @@
 //   await calendar.cancelled(id);        // the patient cancelled
 //   await calendar.completed(id);        // the visit is done
 //   await calendar.dentistDeleted([ids]); // the dentist is about to be deleted
+//   await calendar.retryDueCreates(facts); // it changed and is still going ahead: re-issue what is due
 //
 // Callers say what happened; the seam decides which enabled provider is asked, and records a
 // Provider State row for each attempt. The registry comes from configuration at startup
@@ -30,7 +31,7 @@ import { eq } from 'drizzle-orm';
 import { calendarEnabled } from '../../calendar.ts';
 import { config } from '../../config.ts';
 import { db } from '../../db/index.ts';
-import { appointments, type AppointmentStatus } from '../../db/schema.ts';
+import { appointments, type AppointmentStatus, type ProviderState } from '../../db/schema.ts';
 import { baikalCalendarProvider } from './baikal.ts';
 import { googleCalendarProvider } from './google.ts';
 import type { AppointmentCommand, AppointmentFacts, CalendarProvider } from './provider.ts';
@@ -43,6 +44,12 @@ export interface CalendarSeam {
   cancelled(appointmentId: number): Promise<void>;
   completed(appointmentId: number): Promise<void>;
   dentistDeleted(appointmentIds: readonly number[]): Promise<void>;
+  /**
+   * The appointment changed and is still going ahead: re-issue the create, but only to the providers
+   * whose recorded command is still due, so a calendar that was down at booking time heals here and
+   * a calendar that already has the event is not asked twice.
+   */
+  retryDueCreates(appointment: AppointmentFacts): Promise<void>;
 }
 
 /**
@@ -84,6 +91,16 @@ interface ResolvedBounds {
  * status means the appointment is still going ahead and the calendar should show it.
  */
 const CREATE_DUE_STATUSES: readonly AppointmentStatus[] = ['Pending', 'Confirmed', 'Checked In'];
+
+/**
+ * The Provider States in which a create is still due: the last attempt failed, or the budget never
+ * reached the provider. `created` already has the external object and a retry would duplicate it;
+ * `deleted` is terminal. No row at all is not due either — that provider was never part of this
+ * appointment's fan-out, and a lifecycle change is not a backfill.
+ */
+function createIsStillDue(state: ProviderState): boolean {
+  return state === 'failed' || state === 'pending';
+}
 
 /**
  * An attempt the seam is still waiting for. Once the bound passes, the seam settles the row itself
@@ -356,6 +373,36 @@ async function dispatch(
   }
 }
 
+/**
+ * The retry a lifecycle change owes the calendars a booking could not reach: the create re-issued to
+ * the providers whose recorded command is still due, and to nobody else.
+ *
+ * It is deliberately not a second `booked()` over the whole registry. That would duplicate the event
+ * of every provider that did succeed, and a `deleted` row — which a failed booking with no identity
+ * is settled to by the first removal — must never be left. The only difference from a booking is the
+ * provider filter; the command, the status guard read at attempt time (`create`) and the bounds are
+ * the same ones, so a retry cannot grow the request's budget or write an event for an appointment
+ * that has since been cancelled or completed. Nothing here throws: the appointment has already moved
+ * on, and a calendar problem may not show up as a failed status change.
+ */
+async function retryDueCreates(
+  providers: readonly CalendarProvider[],
+  appointment: AppointmentFacts,
+  bounds: ResolvedBounds,
+): Promise<void> {
+  try {
+    const due: CalendarProvider[] = [];
+    for (const provider of providers) {
+      const known = await recordedProviderState(appointment.appointmentId, provider.name);
+      if (known !== null && createIsStillDue(known.state)) due.push(provider);
+    }
+    if (due.length === 0) return; // every enabled calendar is already in step: no provider is called
+    await dispatch(due, { kind: 'booked', appointment }, bounds);
+  } catch (error) {
+    console.error('Calendar: could not re-issue the creates that were still due:', error);
+  }
+}
+
 function resolveBounds(bounds: FanOutBounds = {}): ResolvedBounds {
   return {
     attemptTimeoutMs: bounds.attemptTimeoutMs ?? PROVIDER_ATTEMPT_TIMEOUT_MS,
@@ -376,6 +423,7 @@ export function createCalendarSeam(providers: readonly CalendarProvider[], bound
     cancelled: (appointmentId) => dispatch(registry, { kind: 'cancelled', appointmentId }, resolved),
     completed: (appointmentId) => dispatch(registry, { kind: 'completed', appointmentId }, resolved),
     dentistDeleted: (appointmentIds) => dispatch(registry, { kind: 'dentistDeleted', appointmentIds }, resolved),
+    retryDueCreates: (appointment) => retryDueCreates(registry, appointment, resolved),
   };
 }
 
@@ -412,4 +460,5 @@ export const calendar: CalendarSeam = {
   completed: (appointmentId) => dispatch(activeProviders, { kind: 'completed', appointmentId }, resolveBounds()),
   dentistDeleted: (appointmentIds) =>
     dispatch(activeProviders, { kind: 'dentistDeleted', appointmentIds }, resolveBounds()),
+  retryDueCreates: (appointment) => retryDueCreates(activeProviders, appointment, resolveBounds()),
 };

@@ -3,6 +3,7 @@ import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { calendar } from '../integrations/calendar/seam.ts';
 import { findProviderStates } from '../integrations/calendar/state.ts';
+import type { AppointmentFacts } from '../integrations/calendar/provider.ts';
 import { db } from '../db/index.ts';
 import { appointmentStatus, appointments, dentists, schedules, services, users, type AppointmentStatus } from '../db/schema.ts';
 import { auth, me, role, type Role } from '../middleware/auth.ts';
@@ -27,6 +28,33 @@ function emailFacts(appt: {
     serviceName: appt.service_name,
     date: appt.schedule_date,
     startTime: appt.start_time,
+  };
+}
+
+// The facts a calendar command needs, from the row this route already read: dentist, service, date
+// and time. Built from the row, so the patient's reason for the visit and anything clinical on their
+// record cannot ride along.
+type CalendarFactsRow = {
+  appointment_id: number;
+  doctor_name: string;
+  service_name: string;
+  schedule_date: string;
+  start_time: string;
+  end_time: string;
+  patient_name: string;
+  patient_phone: string | null;
+};
+
+function calendarFacts(appt: CalendarFactsRow): AppointmentFacts {
+  return {
+    appointmentId: appt.appointment_id,
+    date: appt.schedule_date,
+    startTime: appt.start_time,
+    endTime: appt.end_time,
+    patientName: appt.patient_name,
+    patientPhone: appt.patient_phone,
+    doctorName: appt.doctor_name,
+    serviceName: appt.service_name,
   };
 }
 
@@ -112,16 +140,7 @@ router.post('/', auth, role('patient', 'admin', 'receptionist'), async (req, res
   // The booking is saved. Now hand it to every enabled calendar (never blocks or breaks the booking).
   const [booked] = await findAppointments(eq(appointments.appointment_id, appointmentId));
   if (booked) {
-    await calendar.booked({
-      appointmentId,
-      date: booked.schedule_date,
-      startTime: booked.start_time,
-      endTime: booked.end_time,
-      patientName: booked.patient_name,
-      patientPhone: booked.patient_phone,
-      doctorName: booked.doctor_name,
-      serviceName: booked.service_name,
-    });
+    await calendar.booked(calendarFacts(booked));
     await notify(
       await dentistUserId(booked.dentist_id),
       `New booking: ${booked.patient_name} on ${booked.schedule_date} at ${booked.start_time.slice(0, 5)} (${booked.service_name})`,
@@ -261,6 +280,12 @@ router.patch('/:id/status', auth, role('dentist', 'admin', 'receptionist'), asyn
   // booking and cancellation). The seam records a failure instead of throwing, so a calendar problem
   // can neither undo the change nor alter the response.
   if (status === 'In Progress' || status === 'Done') await calendar.completed(id);
+
+  // A confirmation or a check-in keeps the appointment going ahead, which is exactly the next
+  // lifecycle change that retries a calendar which was down when it was booked. Only the providers
+  // whose command is still due are re-asked — never the ones that already have the event, and never
+  // the removal path, where `completed` above is the command and no event is wanted.
+  if (status === 'Confirmed' || status === 'Checked In') await calendar.retryDueCreates(calendarFacts(appt));
 
   if (status === 'Checked In') {
     await notify(

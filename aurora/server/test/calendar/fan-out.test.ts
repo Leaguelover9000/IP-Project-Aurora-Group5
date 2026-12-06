@@ -387,3 +387,162 @@ test('a create is not re-issued for an appointment whose row says the calendar o
     { provider: 'google', state: 'deleted', external_identity: 'google-event-1', last_error: null },
   ]);
 });
+
+// --- the targeted retry: a create that is still due is re-issued when the appointment moves on ----
+//
+// A calendar that was down when the patient booked has to be healed by the first thing that happens
+// to the appointment afterwards, or its event never exists. `booked()` runs once, so the seam has a
+// retry of its own: it re-issues the create only to the providers whose recorded command is still
+// due, and it keeps the same status guard and the same bounds as the booking it is retrying.
+
+test('a failed create is re-issued on the next lifecycle change, and the row moves failed to created', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-1' });
+  const seam = createCalendarSeam([google]);
+
+  google.failures.create = 'Google Calendar said 503';
+  await seam.booked(facts(appointmentId));
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'failed', external_identity: null, last_error: 'Google Calendar said 503' },
+  ]);
+
+  // Pending -> Confirmed: the appointment is still going ahead, so its event is still wanted.
+  await forceStatus(appointmentId, 'Confirmed');
+  google.failures.create = null;
+  await seam.retryDueCreates(facts(appointmentId));
+
+  assert.deepEqual(google.calls, [
+    { command: 'create', appointment: facts(appointmentId) },
+    { command: 'create', appointment: facts(appointmentId) },
+  ]);
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'created', external_identity: 'google-event-1', last_error: null },
+  ]);
+});
+
+test('the retry leaves a provider that already recorded the event alone, and never asks one that was never told', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-1' });
+  const baikal = fakeProvider('baikal', { identity: '/calendars/aurora/appointment-1.ics' });
+  // Booked with Google only: Baikal was not part of this appointment's fan-out at all.
+  await createCalendarSeam([google]).booked(facts(appointmentId));
+
+  await forceStatus(appointmentId, 'Confirmed');
+  await createCalendarSeam([google, baikal]).retryDueCreates(facts(appointmentId));
+
+  // Google's row says `created`: the event exists, so a retry would only duplicate it. Baikal has no
+  // row, which means "never asked", not "due": a lifecycle change is not a backfill.
+  assert.equal(google.calls.length, 1, 'a provider that already has the event must not be called again');
+  assert.deepEqual(baikal.calls, [], 'a provider that was never asked is not due');
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'created', external_identity: 'google-event-1', last_error: null },
+  ]);
+});
+
+test('the retry re-issues a create the booking budget never reached: pending is due too', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { failureMode: 'hang' });
+  google.failures.create = 'no answer';
+  const baikal = fakeProvider('baikal', { identity: '/calendars/aurora/appointment-1.ics' });
+
+  // A booking whose budget cannot cover even one attempt: the second provider is left pending.
+  await createCalendarSeam([google, baikal], { attemptTimeoutMs: 1_000, budgetMs: 50 }).booked(
+    facts(appointmentId),
+  );
+  assert.deepEqual(baikal.calls, []);
+  assert.deepEqual(
+    (await providersRows(appointmentId)).map((row) => [row.provider, row.state]),
+    [
+      ['baikal', 'pending'],
+      ['google', 'failed'],
+    ],
+  );
+
+  await forceStatus(appointmentId, 'Confirmed');
+  // A retry that only has this provider left to ask, so the test does not depend on how long a hung
+  // attempt takes to settle on a loaded machine.
+  await createCalendarSeam([baikal]).retryDueCreates(facts(appointmentId));
+
+  // `pending` means the command is due, so Baikal is asked now and the row settles created.
+  assert.deepEqual(baikal.calls, [{ command: 'create', appointment: facts(appointmentId) }]);
+  const rows = await providersRows(appointmentId);
+  assert.deepEqual(
+    rows.map((row) => [row.provider, row.state]),
+    [
+      ['baikal', 'created'],
+      ['google', 'failed'],
+    ],
+  );
+  assert.equal(rows[0].external_identity, '/calendars/aurora/appointment-1.ics');
+  // Google was never reached by the retry: its row still says what the booking recorded.
+  assert.match(rows[1].last_error ?? '', /did not answer within \d+ms/);
+});
+
+test('the retry is status-aware: an appointment that stopped going ahead gets no create', async () => {
+  // A cancelled, in-progress or done appointment must never have an event written for it; the guard
+  // is the same one a booking uses, read at retry time.
+  for (const status of ['Cancelled', 'In Progress', 'Done']) {
+    const appointmentId = await seedAppointment(api, clinic);
+    const google = fakeProvider('google', { identity: 'google-event-1' });
+    const seam = createCalendarSeam([google]);
+
+    google.failures.create = 'Google Calendar said 503';
+    await seam.booked(facts(appointmentId));
+
+    await forceStatus(appointmentId, status);
+    google.failures.create = null;
+    await assert.doesNotReject(seam.retryDueCreates(facts(appointmentId)));
+
+    assert.equal(google.calls.length, 1, `no create may be re-issued for a ${status} appointment`);
+    // Nothing exists in this calendar and nothing is wanted, which is what `deleted` means: the row
+    // settles where the state table allows instead of reporting a failure with nothing left to do.
+    assert.deepEqual(await providersRows(appointmentId), [
+      { provider: 'google', state: 'deleted', external_identity: null, last_error: null },
+    ]);
+  }
+});
+
+test('a provider that is still down records the new reason, and the retry does not throw', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google');
+  const seam = createCalendarSeam([google]);
+
+  google.failures.create = 'Google Calendar said 503';
+  await seam.booked(facts(appointmentId));
+  await forceStatus(appointmentId, 'Confirmed');
+
+  google.failures.create = 'Google Calendar said 500 (backend error)';
+  await assert.doesNotReject(seam.retryDueCreates(facts(appointmentId)));
+
+  assert.equal(google.calls.length, 2);
+  assert.deepEqual(await providersRows(appointmentId), [
+    {
+      provider: 'google',
+      state: 'failed',
+      external_identity: null,
+      last_error: 'Google Calendar said 500 (backend error)',
+    },
+  ]);
+});
+
+test('the retry runs inside the same bounds as the booking it is retrying', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const hung = fakeProvider('google', { failureMode: 'hang' });
+  hung.failures.create = 'the calendar accepted the connection and said nothing';
+  // The same shortened bounds for both commands: a retry that invented its own would not name this
+  // bound in the reason it records.
+  const seam = createCalendarSeam([hung], { attemptTimeoutMs: 300, budgetMs: 600 });
+
+  await seam.booked(facts(appointmentId));
+  await forceStatus(appointmentId, 'Confirmed');
+
+  const started = performance.now();
+  await seam.retryDueCreates(facts(appointmentId));
+  const elapsed = performance.now() - started;
+
+  assert.equal(hung.calls.length, 2, 'the hung provider was reached again and abandoned again');
+  assert.ok(elapsed < 300 + SLACK_MS, `the retry should be bounded at 300ms, but it took ${Math.round(elapsed)}ms`);
+  const [row] = await providersRows(appointmentId);
+  assert.equal(row.state, 'failed');
+  assert.equal(boundInReason(row.last_error), 300);
+});

@@ -194,3 +194,154 @@ test("a dentist reads their own appointment's Provider State and not another den
   const other = await api.request.get(`/api/appointments/${appointmentId}/providers`).set(bearer(clinic.otherDentist));
   assert.equal(other.status, 403);
 });
+
+// --- the retry on a status change, over HTTP -------------------------------------------------------
+//
+// `booked()` runs once. A calendar that was down at booking time is healed by the next status change
+// that keeps the appointment going ahead, and by nothing else — same path, same response.
+
+async function changeStatus(clinic: Clinic, appointmentId: number, status: string, who = clinic.dentist) {
+  return api.request.patch(`/api/appointments/${appointmentId}/status`).set(bearer(who)).send({ status });
+}
+
+/** An appointment on today's date, so a check-in is allowed, with facts a calendar can be told. */
+async function todayAppointment(clinic: Clinic) {
+  const { rows: today } = await api.query<{ today: string }>(`SELECT current_date::text AS today`);
+  const { rows: slot } = await api.query<{ schedule_id: number }>(
+    `INSERT INTO schedules (dentist_id, schedule_date, start_time, end_time, status)
+     VALUES ($1, $2, '10:00:00', '10:30:00', 'Booked') RETURNING schedule_id`,
+    [clinic.dentist.dentist_id, today[0].today],
+  );
+  const { rows } = await api.query<{ appointment_id: number }>(
+    `INSERT INTO appointments (patient_id, schedule_id, service_id) VALUES ($1, $2, $3) RETURNING appointment_id`,
+    [clinic.patient.user_id, slot[0].schedule_id, clinic.service_id],
+  );
+  const appointmentId = rows[0].appointment_id;
+  return {
+    appointmentId,
+    facts: {
+      appointmentId,
+      date: today[0].today,
+      startTime: '10:00:00',
+      endTime: '10:30:00',
+      patientName: 'Pia Patient',
+      patientPhone: null,
+      doctorName: 'Dr. Dela Cruz',
+      serviceName: 'Teeth Cleaning',
+    },
+  };
+}
+
+test('a create that failed at booking is retried when the appointment is confirmed, and the response is unchanged', async () => {
+  const clinic = await seedClinic(api);
+  const google = fakeProvider('google', { identity: 'google-event-1' });
+  google.failures.create = 'Google Calendar said 503';
+  useCalendarProviders([google]);
+  const appointmentId = (await book(clinic)).body.appointment_id as number;
+  assert.deepEqual(await providerRows(appointmentId), [
+    { provider: 'google', state: 'failed', external_identity: null, last_error: 'Google Calendar said 503' },
+  ]);
+
+  google.failures.create = null;
+  const res = await changeStatus(clinic, appointmentId, 'Confirmed');
+
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.body, { message: 'Appointment marked Confirmed' });
+  assert.deepEqual(google.calls.length, 2, 'the booking and the retry, and nothing else');
+  assert.deepEqual(await providerRows(appointmentId), [
+    { provider: 'google', state: 'created', external_identity: 'google-event-1', last_error: null },
+  ]);
+});
+
+test('a create that failed at booking is also retried when the patient checks in', async () => {
+  const clinic = await seedClinic(api);
+  const { appointmentId, facts } = await todayAppointment(clinic);
+  const google = fakeProvider('google', { identity: 'google-event-1' });
+  google.failures.create = 'Google Calendar said 503';
+  useCalendarProviders([google]);
+  // The booking's own fan-out, for an appointment whose slot is today: the create failed.
+  const { calendar } = await import('../../src/integrations/calendar/seam.ts');
+  await calendar.booked(facts);
+
+  google.failures.create = null;
+  const res = await changeStatus(clinic, appointmentId, 'Checked In', clinic.receptionist);
+
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.body, { message: 'Appointment marked Checked In' });
+  assert.deepEqual(google.calls.length, 2);
+  assert.deepEqual(await providerRows(appointmentId), [
+    { provider: 'google', state: 'created', external_identity: 'google-event-1', last_error: null },
+  ]);
+});
+
+test('a status change that keeps the appointment going ahead asks a healthy calendar nothing', async () => {
+  const clinic = await seedClinic(api);
+  const google = fakeProvider('google', { identity: 'google-event-1' });
+  useCalendarProviders([google]);
+  const appointmentId = (await book(clinic)).body.appointment_id as number;
+
+  const res = await changeStatus(clinic, appointmentId, 'Confirmed');
+
+  assert.equal(res.status, 200, res.text);
+  // The row says `created`: the calendar already has this event, so a retry would duplicate it.
+  assert.equal(google.calls.length, 1, 'a provider that already has the event is not called again');
+  assert.deepEqual(await providerRows(appointmentId), [
+    { provider: 'google', state: 'created', external_identity: 'google-event-1', last_error: null },
+  ]);
+});
+
+test('a provider that is still down is retried on the status change and still answers 200', async () => {
+  const clinic = await seedClinic(api);
+  const google = fakeProvider('google');
+  google.failures.create = 'Google Calendar said 503';
+  useCalendarProviders([google]);
+  const appointmentId = (await book(clinic)).body.appointment_id as number;
+
+  google.failures.create = 'Google Calendar said 500 (backend error)';
+  const res = await changeStatus(clinic, appointmentId, 'Confirmed');
+
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.body, { message: 'Appointment marked Confirmed' });
+  assert.deepEqual(await providerRows(appointmentId), [
+    {
+      provider: 'google',
+      state: 'failed',
+      external_identity: null,
+      last_error: 'Google Calendar said 500 (backend error)',
+    },
+  ]);
+});
+
+test('a transition that removes the event is not a create retry: Done never writes an event', async () => {
+  const clinic = await seedClinic(api);
+  const google = fakeProvider('google', { identity: 'google-event-1' });
+  google.failures.create = 'Google Calendar said 503';
+  useCalendarProviders([google]);
+  const appointmentId = (await book(clinic)).body.appointment_id as number;
+
+  google.failures.create = null;
+  const res = await changeStatus(clinic, appointmentId, 'Done');
+
+  assert.equal(res.status, 200, res.text);
+  assert.deepEqual(res.body, { message: 'Appointment marked Done' });
+  // One create (the booking's, which failed) and nothing else: nothing exists in this calendar and
+  // nothing is wanted any more, so the failed row settles where the state table allows.
+  assert.deepEqual(google.calls, [
+    {
+      command: 'create',
+      appointment: {
+        appointmentId,
+        date: SLOT_DATE,
+        startTime: SLOT_START,
+        endTime: SLOT_END,
+        patientName: 'Pia Patient',
+        patientPhone: null,
+        doctorName: 'Dr. Dela Cruz',
+        serviceName: 'Teeth Cleaning',
+      },
+    },
+  ]);
+  assert.deepEqual(await providerRows(appointmentId), [
+    { provider: 'google', state: 'deleted', external_identity: null, last_error: null },
+  ]);
+});
