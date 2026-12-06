@@ -82,12 +82,12 @@ async function health() {
   return { res, body: res.body as HealthBody };
 }
 
-/** A recorded calendar attempt for one appointment, written the way the calendar seam writes it. */
+/** A recorded calendar attempt, written the way the calendar seam writes it: the row moves on a retry. */
 async function recordProviderState(appointmentId: number, provider: string, state: string) {
   await api.query(
     `INSERT INTO provider_states (appointment_id, provider, state, last_error)
      VALUES ($1, $2, $3, $4)
-     ON CONFLICT (appointment_id, provider) DO UPDATE SET state = EXCLUDED.state`,
+     ON CONFLICT (appointment_id, provider) DO UPDATE SET state = EXCLUDED.state, updated_at = now()`,
     [appointmentId, provider, state, state === 'failed' ? 'the provider refused the connection' : null],
   );
 }
@@ -135,41 +135,75 @@ test('the endpoint is reachable without a token, unlike the rest of the API', as
   assert.equal((await api.request.get('/api/notifications')).status, 401);
 });
 
-test('a calendar Integration whose last recorded attempt failed is reported as failing', async () => {
-  const appointmentId = await seedAppointment(api, clinic);
-  await recordProviderState(appointmentId, 'baikal', 'failed');
+test('a calendar Integration reports its last attempt, not any past failure', async () => {
+  const failedAppointment = await seedAppointment(api, clinic);
+  await recordProviderState(failedAppointment, 'baikal', 'failed');
 
-  const { res, body } = await health();
-  assert.equal(res.status, 200, 'a failing calendar is not an unhealthy process');
-  assert.equal(body.status, 'ok');
-  assert.deepEqual(body.integrations, {
-    googleCalendar: 'disabled',
-    baikal: 'failing',
-    email: 'enabled',
-  });
+  const first = await health();
+  assert.equal(first.res.status, 200, 'a failing calendar is not an unhealthy process');
+  assert.equal(first.body.status, 'ok');
+  assert.equal(first.body.integrations.baikal, 'failing');
 
-  // The evidence is per appointment: the row moves when the command is retried, so a retry that
-  // succeeded clears the failure and the state follows the rows rather than a memory of the outage.
-  await recordProviderState(appointmentId, 'baikal', 'created');
+  // A later attempt, for a different appointment, succeeded. The old failure is history — not a state
+  // — so the Integration is enabled again without anyone resetting a flag.
+  const laterAppointment = await seedAppointment(api, clinic);
+  await recordProviderState(laterAppointment, 'baikal', 'created');
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+
+  // The evidence is still stored: the state cleared by being read, not by being deleted.
+  const failedRows = await api.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM provider_states WHERE provider = 'baikal' AND state = 'failed'`,
+  );
+  assert.equal(failedRows.rows[0].n, 1, 'the failed attempt is still on record');
+
+  // And a failure that is the newest attempt is reported: the rule reads the last row, either way.
+  await recordProviderState(failedAppointment, 'baikal', 'failed');
+  assert.equal((await health()).body.integrations.baikal, 'failing');
+
+  // A retry moves the row it is retrying, so retrying the newest failure in place clears it too.
+  await recordProviderState(failedAppointment, 'baikal', 'deleted');
   assert.equal((await health()).body.integrations.baikal, 'enabled');
 });
 
-test('an email Integration whose last attempt failed is reported as failing', async () => {
-  await recordDelivery('booking-confirmation', 'failed');
-
-  const { body } = await health();
-  assert.equal(body.integrations.email, 'failing');
-
-  // One row per attempt, so the next attempt for that kind is what clears it.
-  await recordDelivery('booking-confirmation', 'sent');
-  assert.equal((await health()).body.integrations.email, 'enabled');
-
-  // A failure for another kind is still a failure: that message was never delivered.
+test('an email Integration reports its last attempt, not any past failure', async () => {
   await recordDelivery('reminder', 'failed');
   assert.equal((await health()).body.integrations.email, 'failing');
 
-  await recordDelivery('reminder', 'sent');
+  // One row per attempt and rows are never rewritten, so the newest row is the last attempt: the very
+  // next message that gets through clears the state.
+  await recordDelivery('booking-confirmation', 'sent');
   assert.equal((await health()).body.integrations.email, 'enabled');
+
+  await recordDelivery('booking-confirmation', 'failed');
+  assert.equal((await health()).body.integrations.email, 'failing');
+
+  await recordDelivery('booking-confirmation', 'sent');
+  assert.equal((await health()).body.integrations.email, 'enabled');
+});
+
+// The rows the deployed database actually held when the admin test console read as "failing" after a
+// probe that had succeeded: a reminder Resend refused (422, invalid `to` field) and which is never
+// retried — reminders are claimed at most once — after two booking confirmations that were sent.
+/** The measured case's evidence check: how many failed reminder rows are stored. */
+async function failedReminders() {
+  const { rows } = await api.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM deliveries WHERE kind = 'reminder' AND outcome = 'failed'`,
+  );
+  return rows[0].n;
+}
+
+test('the measured case: an old failed reminder does not pin email to failing', async () => {
+  const remindersBefore = await failedReminders();
+  await recordDelivery('reminder', 'failed');
+  await recordDelivery('booking-confirmation', 'sent');
+  await recordDelivery('booking-confirmation', 'sent');
+
+  const { res, body } = await health();
+  assert.equal(res.status, 200);
+  assert.equal(body.integrations.email, 'enabled');
+
+  // The failed reminder is still on record: the state cleared by being read, not by being deleted.
+  assert.equal(await failedReminders(), remindersBefore + 1);
 });
 
 test('a disabled Integration is disabled even when its provider name has failed rows', async () => {

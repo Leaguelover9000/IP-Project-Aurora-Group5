@@ -130,7 +130,7 @@
           "health"
         ],
         "summary": "Is the process able to serve?",
-        "description": "The one honest answer a platform healthcheck and an operator both read: the process answered (so it is alive), whether the database answers, and what each Integration is doing. Public by design, because a healthcheck arrives before anyone logs in and a database problem must not hide behind a login.\n\nA failing Integration is reported but never makes the answer unhealthy: a clinic with every calendar and email broken must still be able to book. Only the database decides the status code. The body never carries a value — no key, password, connection string, provider URL or calendar id, only states and booleans. The database check is bounded at two seconds, so a database that accepts a connection and then says nothing is reported as unreachable instead of hanging the healthcheck.",
+        "description": "The one honest answer a platform healthcheck and an operator both read: the process answered (so it is alive), whether the database answers, and what each Integration is doing. Public by design, because a healthcheck arrives before anyone logs in and a database problem must not hide behind a login.\n\nA failing Integration is reported but never makes the answer unhealthy: a clinic with every calendar and email broken must still be able to book. Only the database decides the status code. The body never carries a value — no key, password, connection string, provider URL or calendar id, only states and booleans. The database check is bounded at two seconds, so a database that accepts a connection and then says nothing is reported as unreachable instead of hanging the healthcheck.\n\nEach Integration’s state comes from its **last** recorded attempt and nothing else: the Provider State row with the greatest `updated_at` for a calendar, the newest Delivery row for email. One failure that later work succeeded past is history, not a state, so `failing` clears itself on the next successful attempt without anyone resetting a flag — a reminder that failed once and is never retried cannot pin `email` to `failing` for ever.",
         "security": [],
         "x-required-roles": [],
         "responses": {
@@ -4246,7 +4246,7 @@
       },
       "IntegrationHealth": {
         "type": "string",
-        "description": "`disabled`: the block is off, so nothing is attempted. `enabled`: the block is on and no recorded attempt has failed. `failing`: the block is on and the last recorded attempt failed — it clears when a retry succeeds, without anyone resetting a flag.",
+        "description": "`disabled`: the block is off, so nothing is attempted. `enabled`: the block is on and its last recorded attempt did not fail. `failing`: the block is on and its last recorded attempt failed — the Provider State row with the greatest `updated_at` for a calendar, the newest Delivery row for email. Only the last attempt is read, so the state clears on the next success without anyone resetting a flag, and one failure that later work succeeded past is history rather than a state.",
         "enum": [
           "disabled",
           "enabled",

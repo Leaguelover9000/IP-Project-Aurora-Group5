@@ -68,7 +68,25 @@ interface CardResult {
   deleted: boolean;
 }
 
-const stateLabel = (state: IntegrationState) => (state === 'disabled' ? 'Disabled' : state === 'failing' ? 'Failing' : 'Enabled');
+/**
+ * What an Integration's state means, said about the Integration's own recorded work. This is not a
+ * verdict on any probe: a probe talks to the provider directly and writes nothing health reads.
+ */
+const STATE_MEANING: Record<IntegrationState, string> = {
+  disabled: 'the configuration block is empty, so nothing is attempted',
+  enabled: 'the last recorded attempt at this Integration did not fail',
+  failing: 'the last recorded attempt at this Integration failed',
+};
+
+/**
+ * The probe's verdict in one line, and the only place the page states one. Its colour comes from the
+ * probe's own `ok` field and nothing else, so a stale Integration state cannot repaint it.
+ */
+function probeHeadline(kind: ProbeIntegration, result: ProbeResult) {
+  if (!result.ok) return `Probe failed — ${result.error ?? 'the provider gave no reason'}`;
+  if (!result.detail) return 'Probe sent — the provider returned no identity';
+  return kind === 'resend' ? `Probe sent — message id ${result.detail}` : `Probe created — ${result.detail}`;
+}
 
 /** Seconds until an instant, never negative. */
 const secondsLeft = (iso: string, now: number) => Math.max(0, Math.ceil((Date.parse(iso) - now) / 1000));
@@ -151,9 +169,18 @@ function TestConsole() {
             <div className="card" key={card.kind}>
               <div className="card-head">
                 <h2>{card.title}</h2>
-                {state ? <Badge status={stateLabel(state)} /> : <span className="hint">Checking...</span>}
               </div>
               <p className="hint">{card.blurb}</p>
+
+              {/* The Integration's own state, kept deliberately quiet: it describes real work the
+                  Integration has done, and says nothing about the probe fired from this card. */}
+              {state ? (
+                <p className="integration-state">
+                  Integration: <span className="badge Integration">{state}</span> — {STATE_MEANING[state]}.
+                </p>
+              ) : (
+                <p className="integration-state hint">Integration: checking…</p>
+              )}
 
               {card.kind === 'resend' && (
                 <div className="field">
@@ -186,24 +213,17 @@ function TestConsole() {
               {disabled && <p className="hint">{card.enableHint}</p>}
 
               {mine && (
-                <div style={{ marginTop: 14 }}>
-                  {mine.result.ok ? (
-                    <>
-                      <div className="hint">
-                        {card.lookFor}: <strong>{mine.result.detail}</strong>
-                      </div>
-                      {card.kind === 'resend' ? (
-                        <div className="hint">A message has been sent. There is nothing to delete.</div>
-                      ) : gone ? (
-                        <div className="hint">Deleted. It is no longer in the calendar.</div>
-                      ) : (
-                        <div className="hint">
-                          Auto-deletes in <strong>{left}s</strong>.
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="msg err">{mine.result.error}</div>
+                <div className={`probe-result ${mine.result.ok ? 'ok' : 'err'}`}>
+                  <p className="probe-line">{probeHeadline(card.kind, mine.result)}</p>
+                  {mine.result.ok && card.kind !== 'resend' && (
+                    <p className="probe-note">
+                      {gone
+                        ? `Deleted — the ${card.lookFor} is no longer there.`
+                        : `Deletes itself in ${left}s — look for the ${card.lookFor}.`}
+                    </p>
+                  )}
+                  {mine.result.ok && card.kind === 'resend' && (
+                    <p className="probe-note">A message cannot be unfired, so there is nothing to delete.</p>
                   )}
                 </div>
               )}

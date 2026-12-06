@@ -10,15 +10,17 @@
 // configured" both used to look like nothing at all:
 //
 //   disabled  the block is off: nothing is attempted, so nothing can be failing
-//   enabled   the block is on, and no recorded attempt has failed
-//   failing   the block is on, and the last recorded attempt failed
+//   enabled   the block is on, and its last recorded attempt did not fail
+//   failing   the block is on, and its last recorded attempt failed
 //
-// The evidence for `failing` is the record the attempt itself wrote: a Provider State row with
-// state 'failed' for a calendar, a Delivery row with outcome 'failed' for email. Those records are
-// per command, and a retry writes again — so the state clears when the retry succeeds, without
-// anyone resetting a flag, and an outage three weeks ago that was never retried still shows.
+// "Last attempt" is singular on purpose. The evidence for `failing` is the newest record the attempts
+// themselves left behind — the Provider State row with the greatest updated_at for a calendar, the
+// newest Delivery row for email. One failure that later work succeeded past is history, not a state:
+// reading it otherwise pins an Integration to `failing` for ever, because the reminders that failed
+// once are never retried and nothing ever overwrites the row. Read the latest attempt and the state
+// clears itself on the next success, without anyone resetting a flag.
 import { Router } from 'express';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { desc, inArray, sql } from 'drizzle-orm';
 import { config, INTEGRATION_NAMES, type IntegrationName } from '../config.ts';
 import { db, pool } from '../db/index.ts';
 import { providerStates } from '../db/schema.ts';
@@ -72,28 +74,38 @@ async function databaseAnswers(): Promise<boolean> {
   }
 }
 
-/** The calendar provider names whose last recorded attempt failed. Read only when the database answered. */
+/**
+ * The calendar provider names whose own last recorded attempt failed. A Provider State row moves when
+ * the command is retried, so "the last attempt" for a provider is the row with the greatest
+ * updated_at — a retry that succeeded rewrote the row it was retrying. provider_state_id settles a
+ * tie, which two rows written in one transaction can produce because now() is the transaction's time.
+ *
+ * One row per provider comes back, so this reads the table as it stands, not a history of it.
+ */
 async function failingCalendarProviders(): Promise<Set<string>> {
   const names = Object.values(CALENDAR_PROVIDER).filter((name): name is string => name !== undefined);
   const rows = await db
-    .selectDistinct({ provider: providerStates.provider })
+    .selectDistinctOn([providerStates.provider], { provider: providerStates.provider, state: providerStates.state })
     .from(providerStates)
-    .where(and(eq(providerStates.state, 'failed'), inArray(providerStates.provider, names)));
-  return new Set(rows.map((row) => row.provider));
+    .where(inArray(providerStates.provider, names))
+    .orderBy(providerStates.provider, desc(providerStates.updated_at), desc(providerStates.provider_state_id));
+  return new Set(rows.filter((row) => row.state === 'failed').map((row) => row.provider));
 }
 
 /**
- * Whether the last email attempt for some message failed. A Delivery row is one attempt, so "the last
- * attempt" is the newest row for that (appointment, kind): the same rule as Provider State, applied
- * to a record that appends instead of moving, and it clears the same way — by the retry succeeding.
+ * Whether the last email attempt failed — the newest Delivery row, and only that one. A Delivery row is
+ * one attempt and is never rewritten, but it is one row of many, so "last" here means last overall,
+ * not last per (appointment, kind): a reminder that failed once and is never retried by design must
+ * not outvote the booking-confirmation that was sent a minute later.
+ *
+ * The primary key is the sort key, so the read is one index lookup rather than a pass over every
+ * message ever attempted.
  */
 async function failedEmailAttempt(): Promise<boolean> {
   const { rows } = await db.execute<{ outcome: string }>(sql`
-    SELECT DISTINCT ON (appointment_id, kind) outcome
-      FROM deliveries
-     ORDER BY appointment_id, kind, delivery_id DESC
+    SELECT outcome FROM deliveries ORDER BY delivery_id DESC LIMIT 1
   `);
-  return rows.some((row) => row.outcome === 'failed');
+  return rows[0]?.outcome === 'failed';
 }
 
 /**
