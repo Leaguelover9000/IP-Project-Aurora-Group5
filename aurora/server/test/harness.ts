@@ -100,9 +100,15 @@ export async function useTestApi(): Promise<TestApi> {
   process.env.JWT_SECRET = 'aurora-test-secret';
   process.env.NODE_ENV = 'test';
   // Blank the optional integrations, so no test can reach a provider whatever this machine's shell
-  // or server/.env is configured with. A test that needs a provider injects a fake.
+  // or server/.env is configured with. A test that needs a provider injects a fake (a fake calendar
+  // provider, a fake email transport). This is also why email is off in every test: the truthiness of
+  // EMAIL_FROM is never the switch, the Integration's state is.
   process.env.GOOGLE_CALENDAR_ID = '';
   process.env.GOOGLE_CREDENTIALS_FILE = '';
+  process.env.RESEND_API_KEY = '';
+  process.env.EMAIL_FROM = '';
+  // A fixed public origin, so a link in an emailed body is assertable rather than relative.
+  process.env.PUBLIC_ORIGIN = 'https://aurora.test';
 
   const migrationPool = new pg.Pool({ connectionString: databaseUrl });
   try {

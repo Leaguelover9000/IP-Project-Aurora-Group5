@@ -397,7 +397,9 @@ router.post('/:patientId/plans', auth, role('dentist', 'admin'), async (req, res
     return plan.plan_id;
   });
   const total = rows.reduce((sum, r) => sum + r.price, 0);
-  await notify(patientId, `A new treatment plan (estimated ₱${total.toLocaleString('en-PH')}) is ready for you to review.`, '/record');
+  await notify(patientId, `A new treatment plan (estimated ₱${total.toLocaleString('en-PH')}) is ready for you to review.`, '/record', {
+    kind: 'treatment-plan-proposed',
+  });
   res.status(201).json({ plan_id: planId, message: 'Treatment plan created' });
 });
 
@@ -421,6 +423,7 @@ router.patch('/plans/:planId/decision', auth, role('patient', 'dentist', 'admin'
       await dentistUserId(plan.dentist_id),
       `${patient.name} ${decision === 'Approved' ? 'approved' : 'declined'} the treatment plan "${plan.diagnosis.slice(0, 80)}".`,
       `/record?id=${plan.patient_id}`,
+      { kind: 'treatment-plan-decided' },
     );
   }
   res.json({ message: `Plan ${decision.toLowerCase()}` });
@@ -547,7 +550,12 @@ router.post('/:patientId/treatments', auth, role('dentist', 'admin'), async (req
 
   await warnLowStock(low);
   if (fields.follow_up_date) {
-    await notifyRole(['receptionist'], `Follow-up for ${patient.name} recommended on ${fields.follow_up_date}. Please book it.`, '/queue');
+    await notifyRole(
+      ['receptionist'],
+      `Follow-up for ${patient.name} recommended on ${fields.follow_up_date}. Please book it.`,
+      '/queue',
+      { kind: 'follow-up' },
+    );
   }
   res.status(201).json({ record_id: recordId, message: 'Visit recorded' });
 });
