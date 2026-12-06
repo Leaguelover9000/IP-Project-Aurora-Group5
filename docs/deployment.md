@@ -169,6 +169,16 @@ Declare the platform healthcheck as **HTTP `GET /api/health` on container port 3
 - **Do not use `/`.** The apex serves the login page from `web/dist`, which returns `200` whether or not the
   database answers — a healthcheck on `/` passes on a container that cannot serve a single request.
 
+**What an Integration state means.** `disabled`, `enabled` or `failing`, read from the Integration's **last**
+attempt and nothing else — counting every source that actually attempted it: the clinic's own work (the
+Provider State row with the greatest `updated_at` for a calendar, the newest Delivery row for email) and a probe
+fired from the admin test console (the newest row in `probe_objects` for that Integration). A probe is an
+attempt, and it is the one an operator makes precisely when they are asking whether a configuration works, so
+fixing a wrong CalDAV path and watching the probe go green turns `failing` back into `enabled` on the next poll.
+`failing` therefore clears itself on the next successful attempt of any kind, and one failure that later work
+succeeded past — a reminder Resend refused once and never retried, say — is history rather than a state. If the
+state looks wrong, look at the attempts, not at the flag: there is no flag.
+
 **This is a real platform step.** Railpack has no healthcheck field at all (`railpack.json` validates with
 `additionalProperties: false`), so the check cannot live in this repository. It is declared on the platform side,
 against the port in the image. Nothing else about the deploy is configured there.

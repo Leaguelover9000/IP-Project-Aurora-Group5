@@ -13,12 +13,17 @@
 //   enabled   the block is on, and its last recorded attempt did not fail
 //   failing   the block is on, and its last recorded attempt failed
 //
-// "Last attempt" is singular on purpose. The evidence for `failing` is the newest record the attempts
-// themselves left behind — the Provider State row with the greatest updated_at for a calendar, the
-// newest Delivery row for email. One failure that later work succeeded past is history, not a state:
-// reading it otherwise pins an Integration to `failing` for ever, because the reminders that failed
-// once are never retried and nothing ever overwrites the row. Read the latest attempt and the state
-// clears itself on the next success, without anyone resetting a flag.
+// "Last attempt" is singular on purpose, and it counts every source that actually attempted the
+// Integration: the command's own record (a Provider State row for a calendar, a Delivery row for
+// email) and a probe from the admin test console. A probe is an attempt — it is the attempt an
+// operator makes precisely when they are asking whether a configuration works — so a successful probe
+// after a failed booking clears `failing`, and a failed probe is visible the moment it is fired.
+// Probes write probe_objects and nothing else, so this endpoint reads that table to see them.
+//
+// One failure that later work succeeded past is history, not a state: read the newest record of any
+// kind and the state clears itself on the next success, without anyone resetting a flag. Reading
+// "any failed record" instead pins an Integration to `failing` for ever, because the reminders that
+// failed once are never retried and nothing ever overwrites the row.
 import { Router } from 'express';
 import { desc, inArray, sql } from 'drizzle-orm';
 import { config, INTEGRATION_NAMES, type IntegrationName } from '../config.ts';
@@ -39,11 +44,21 @@ export type IntegrationHealth = 'disabled' | 'enabled' | 'failing';
 
 /**
  * The Calendar Binding's name, as Provider State records it, for each calendar Integration. Email has
- * no provider name: its evidence is a Delivery row, and it is read by failedEmailAttempt() below.
+ * no provider name: the work it does is recorded as a Delivery row.
  */
 const CALENDAR_PROVIDER: Partial<Record<IntegrationName, string>> = {
   googleCalendar: 'google',
   baikal: 'baikal',
+};
+
+/**
+ * The name each Integration's probes are recorded under, in probe_objects. A calendar's probe is
+ * fired at the same provider its bookings are, so only email is spelled differently.
+ */
+const PROBE_INTEGRATION: Record<IntegrationName, string> = {
+  googleCalendar: 'google',
+  baikal: 'baikal',
+  email: 'resend',
 };
 
 /** What GET /api/health returns. Small and stable on purpose: four fields, documented as they are. */
@@ -74,53 +89,119 @@ async function databaseAnswers(): Promise<boolean> {
   }
 }
 
+/** One attempt at one Integration: when the record says it happened, and whether it failed. */
+interface Attempt {
+  /** The record's own instant, in epoch milliseconds: comparable across records of different kinds. */
+  readonly at: number;
+  readonly failed: boolean;
+}
+
+/** The newest of the attempts given, or null when there are none. Any of them may be missing. */
+function newest(...attempts: (Attempt | null)[]): Attempt | null {
+  let latest: Attempt | null = null;
+  for (const attempt of attempts) {
+    // A tie is not a disagreement about recency, so the first attempt given keeps it: callers pass the
+    // work's own record before a probe.
+    if (attempt && (!latest || attempt.at > latest.at)) latest = attempt;
+  }
+  return latest;
+}
+
+/** One row of an attempt query, with its instant already turned into a number. */
+type AttemptRow = { failed: boolean; at: number };
+
+/** A query's row, as an Attempt. No row means the Integration was never attempted by that source. */
+function attemptOf(row: AttemptRow | undefined): Attempt | null {
+  return row ? { at: Number(row.at), failed: row.failed } : null;
+}
+
 /**
- * The calendar provider names whose own last recorded attempt failed. A Provider State row moves when
- * the command is retried, so "the last attempt" for a provider is the row with the greatest
- * updated_at — a retry that succeeded rewrote the row it was retrying. provider_state_id settles a
- * tie, which two rows written in one transaction can produce because now() is the transaction's time.
- *
- * One row per provider comes back, so this reads the table as it stands, not a history of it.
+ * Each calendar provider's own newest recorded command: the Provider State row with the greatest
+ * updated_at, with provider_state_id breaking a tie, because now() is the transaction's time and two
+ * rows written in one transaction can share it. The row moves when the command is retried, so this
+ * reads the table as it stands rather than a history of it — one row per provider comes back.
  */
-async function failingCalendarProviders(): Promise<Set<string>> {
+async function newestProviderStates(): Promise<Map<string, Attempt>> {
   const names = Object.values(CALENDAR_PROVIDER).filter((name): name is string => name !== undefined);
   const rows = await db
-    .selectDistinctOn([providerStates.provider], { provider: providerStates.provider, state: providerStates.state })
+    .selectDistinctOn([providerStates.provider], {
+      provider: providerStates.provider,
+      state: providerStates.state,
+      at: sql<number>`(extract(epoch from ${providerStates.updated_at}) * 1000)::double precision`,
+    })
     .from(providerStates)
     .where(inArray(providerStates.provider, names))
     .orderBy(providerStates.provider, desc(providerStates.updated_at), desc(providerStates.provider_state_id));
-  return new Set(rows.filter((row) => row.state === 'failed').map((row) => row.provider));
+
+  return new Map(rows.map((row) => [row.provider, { at: Number(row.at), failed: row.state === 'failed' }]));
 }
 
 /**
- * Whether the last email attempt failed — the newest Delivery row, and only that one. A Delivery row is
- * one attempt and is never rewritten, but it is one row of many, so "last" here means last overall,
- * not last per (appointment, kind): a reminder that failed once and is never retried by design must
- * not outvote the booking-confirmation that was sent a minute later.
+ * The newest probe fired at one Integration, or null when it has never been probed. Ordered by
+ * probe_id, which the primary key serves backwards: the read walks the index back to the first row of
+ * that Integration and stops, rather than sorting a table that keeps every probe ever fired.
+ */
+async function newestProbe(integration: string): Promise<Attempt | null> {
+  const { rows } = await db.execute<AttemptRow>(sql`
+    SELECT outcome = 'failed' AS failed,
+           (extract(epoch FROM created_at) * 1000)::double precision AS at
+      FROM probe_objects
+     WHERE integration = ${integration}
+     ORDER BY probe_id DESC
+     LIMIT 1
+  `);
+  return attemptOf(rows[0]);
+}
+
+/**
+ * The newest email attempt — the last Delivery row, and only that one. A Delivery row is one attempt
+ * and is never rewritten, but it is one row of many, so "last" here means last overall, not last per
+ * (appointment, kind): a reminder that failed once and is never retried by design must not outvote the
+ * booking-confirmation that was sent a minute later.
  *
- * The primary key is the sort key, so the read is one index lookup rather than a pass over every
+ * The primary key is the sort key, so the read is a single index lookup rather than a pass over every
  * message ever attempted.
  */
-async function failedEmailAttempt(): Promise<boolean> {
-  const { rows } = await db.execute<{ outcome: string }>(sql`
-    SELECT outcome FROM deliveries ORDER BY delivery_id DESC LIMIT 1
+async function newestDelivery(): Promise<Attempt | null> {
+  const { rows } = await db.execute<AttemptRow>(sql`
+    SELECT outcome = 'failed' AS failed,
+           (extract(epoch FROM created_at) * 1000)::double precision AS at
+      FROM deliveries
+     ORDER BY delivery_id DESC
+     LIMIT 1
   `);
-  return rows[0]?.outcome === 'failed';
+  return attemptOf(rows[0]);
 }
 
 /**
- * Which Integrations are failing, from the records their own attempts left behind. A record that
+ * An Integration's newest attempt, from every source that actually attempted it: the work's own record
+ * and the newest probe fired at it from the admin test console. The work's record goes first so that a
+ * probe has to be strictly newer to speak for the Integration.
+ */
+async function newestAttempt(integration: IntegrationName, states: Map<string, Attempt>): Promise<Attempt | null> {
+  const real =
+    integration === 'email'
+      ? await newestDelivery()
+      : (states.get(CALENDAR_PROVIDER[integration] ?? '') ?? null);
+  return newest(real, await newestProbe(PROBE_INTEGRATION[integration]));
+}
+
+/**
+ * Which Integrations are failing, from the newest attempt anyone made at each of them. A record that
  * cannot be read is not turned into an answer: the endpoint reports the configured states instead of
  * failing with a 500, because "enabled" is more honest than no answer at all.
  */
 async function failingIntegrations(): Promise<Set<IntegrationName>> {
   try {
+    const states = await newestProviderStates();
     const failing = new Set<IntegrationName>();
-    for (const provider of await failingCalendarProviders()) {
-      const name = INTEGRATION_NAMES.find((integration) => CALENDAR_PROVIDER[integration] === provider);
-      if (name) failing.add(name);
+    for (const integration of INTEGRATION_NAMES) {
+      // A block that is off attempts nothing, so no record of an attempt can be about it — not even a
+      // probe fired before somebody turned the block off. Skipping the reads also keeps a healthcheck
+      // from querying for Integrations that cannot answer.
+      if (config.integrations[integration] === 'disabled') continue;
+      if ((await newestAttempt(integration, states))?.failed) failing.add(integration);
     }
-    if (await failedEmailAttempt()) failing.add('email');
     return failing;
   } catch (error) {
     console.error('Health: could not read the recorded attempts:', error);

@@ -221,5 +221,10 @@ Where all this becomes visible to a person: `GET /api/appointments/:id/providers
 state, identity and last error for one appointment (a missing row means "never attempted", which is normal),
 `GET /api/appointments/:id/deliveries` returns every email attempt for that appointment with its outcome and the
 reason it failed (a missing row means nothing was attempted, which is normal while email is off), and
-`/api/health` reports an Integration as `failing` when the records show it, `enabled` when it is on and
-nothing has failed, and `disabled` when its configuration block is empty.
+`/api/health` reports an Integration as `failing` when its **last** attempt failed, `enabled` when it is on and
+its last attempt did not fail, and `disabled` when its configuration block is empty. Last attempt is meant
+literally, and it counts every source that attempted the Integration: the Provider State row with the greatest
+`updated_at` for a calendar, the newest Delivery row for email, and the newest probe fired at it from the admin
+test console — a probe is an attempt too. So a reminder Resend refused once and that is never retried cannot pin
+`email` to `failing` after the next message that gets through, and a probe that succeeds after a failed booking
+clears a wrong CalDAV path's failure. One failure that later work succeeded past is history, not a state.

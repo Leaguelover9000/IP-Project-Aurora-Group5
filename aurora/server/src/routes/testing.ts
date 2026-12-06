@@ -4,9 +4,10 @@
 // booking a real appointment and watching a calendar — a wrong service-account key, an unshared
 // calendar, a mistyped password or a bad API key all surfaced as a failed Provider State on somebody's
 // appointment, or as an email a patient never got. So a probe calls the adapters *directly*: no command
-// seam, no retry interaction, and — the property this file exists to keep — no Provider State row and
-// no Delivery row. `/api/health` reads those two tables, so it stays truthful about real work: a probe
-// can neither make an Integration look broken nor make a broken one look healthy.
+// seam, no retry interaction, and — the property this file exists to keep — no Provider State row and no
+// Delivery row. It records itself in `probe_objects`, which is also the record the health report reads as
+// the newest attempt at that Integration: a probe cannot invent a booking or a message, and a probe that
+// succeeds or fails does say whether the Integration is reachable right now.
 //
 // A probe has a lifecycle, because the point is to go and look at the result in the real system:
 //

@@ -69,8 +69,10 @@ interface CardResult {
 }
 
 /**
- * What an Integration's state means, said about the Integration's own recorded work. This is not a
- * verdict on any probe: a probe talks to the provider directly and writes nothing health reads.
+ * What an Integration's state means, said about the Integration's own attempts. A probe is one of those
+ * attempts — it is the newest one the moment it is fired, so this line catches up on the next health
+ * poll — but the sentence is about the Integration, never about the probe on this card: that verdict is
+ * probeHeadline() below, and the two must not read as one.
  */
 const STATE_MEANING: Record<IntegrationState, string> = {
   disabled: 'the configuration block is empty, so nothing is attempted',

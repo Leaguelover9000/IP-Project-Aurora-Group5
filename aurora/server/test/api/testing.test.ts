@@ -2,10 +2,10 @@
 // provider's own injection seam standing in for the network.
 //
 // What this file is really holding in place is a separation: a probe talks to a provider directly, so
-// it must leave *no* trace the health report reads. `provider_states` and `deliveries` stay empty and
-// `/api/health` keeps reporting `enabled` after a probe fails — otherwise a diagnostic that is supposed
-// to answer "are my credentials right?" would answer "is this Integration broken?", which is exactly
-// the conflation this system was built to avoid.
+// it records itself in `probe_objects` and nowhere else — `provider_states` and `deliveries` stay empty
+// — because those two tables are the record of the clinic's real work. The health report reads all
+// three, so a probe is visible as the newest attempt at its Integration (a failed probe is `failing`
+// the moment it is fired), while a probe can never invent a booking or a message.
 //
 // Every provider is injected before a request can reach one: the CalDAV transport, the Google calls and
 // the email transport all start as functions that throw, so a test that forgets to inject a fake fails
@@ -132,6 +132,13 @@ async function healthEvidenceRows() {
   const states = await api.query<{ n: number }>('SELECT count(*)::int AS n FROM provider_states');
   const emails = await api.query<{ n: number }>('SELECT count(*)::int AS n FROM deliveries');
   return { providerStates: states.rows[0].n, deliveries: emails.rows[0].n };
+}
+
+/** The health report's three Integration states. */
+async function healthStates() {
+  const res = await api.request.get('/api/health');
+  assert.equal(res.status, 200);
+  return (res.body as { integrations: Record<'googleCalendar' | 'baikal' | 'email', string> }).integrations;
 }
 
 // ---- authentication and the role gate -----------------------------------------------------------
@@ -490,48 +497,47 @@ test('the list is the last 15 minutes, newest first, and counts down what is sti
 
 // ---- the property this whole table exists for ----------------------------------------------------
 
-test('/api/health is unchanged by probes: no evidence rows, and the Integrations still report enabled', async () => {
-  const before = await api.request.get('/api/health');
-  assert.equal(before.status, 200);
-  assert.deepEqual(before.body.integrations, { googleCalendar: 'enabled', baikal: 'enabled', email: 'enabled' });
-  assert.deepEqual(await healthEvidenceRows(), { providerStates: 0, deliveries: 0 });
+test('a probe writes probe_objects only, and health reads it as the newest attempt', async () => {
+  const evidenceBefore = await healthEvidenceRows();
   const probesBefore = await probeCount();
 
-  // One success and one failure per Integration: the failing ones are what would turn the report red if
-  // a probe recorded itself where real work records itself.
+  // A probe that reached the provider: the newest attempt at baikal is one that worked, and it wrote
+  // nothing where the clinic's real work records itself.
   const server = fakeCalDavServer();
   useCalDavTransport(server.transport);
   assert.equal((await fire('baikal')).body.ok, true);
+  assert.equal((await healthStates()).baikal, 'enabled');
+
+  // A probe the provider refused is the newest attempt now — and a diagnostic that cannot reach the
+  // provider is exactly what `failing` means, which is why it is visible the moment it is fired.
   useCalDavTransport(async () => {
     throw new Error('Baikal answered 401 to PUT');
   });
   assert.equal((await fire('baikal')).body.ok, false);
+  assert.equal((await healthStates()).baikal, 'failing');
 
-  const google = fakeGoogleEvents();
-  useGoogleProbeEvents(google.events);
-  assert.equal((await fire('google')).body.ok, true);
-  google.failure = 'Google Calendar said 403 forbidden';
-  assert.equal((await fire('google')).body.ok, false);
+  // The next success clears it, without anyone resetting a flag.
+  useCalDavTransport(server.transport);
+  assert.equal((await fire('baikal')).body.ok, true);
+  assert.equal((await healthStates()).baikal, 'enabled');
 
+  // The email Integration is recorded under the probe table's `resend` name, and answers the same way.
   const email = fakeEmailTransport('resend-probe-3');
   useEmailTransport(email);
   assert.equal((await fire('resend', { email: 'ada.admin@example.com' })).body.ok, true);
+  assert.equal((await healthStates()).email, 'enabled');
   email.failure = 'Resend refused the message (401): API key is invalid';
   assert.equal((await fire('resend', { email: 'ada.admin@example.com' })).body.ok, false);
+  assert.equal((await healthStates()).email, 'failing');
 
-  const after = await api.request.get('/api/health');
-  assert.equal(after.status, 200);
-  assert.deepEqual(after.body.integrations, before.body.integrations, 'a failed probe is not a failing Integration');
-  assert.equal(after.body.integrations.baikal, 'enabled');
-  assert.equal(after.body.integrations.googleCalendar, 'enabled');
-  assert.equal(after.body.integrations.email, 'enabled');
-
+  // The separation this test exists for: five probes, not one row in either table real work writes.
   assert.deepEqual(
     await healthEvidenceRows(),
     { providerStates: 0, deliveries: 0 },
     'probes write probe_objects only: no Provider State and no Delivery row',
   );
+  assert.deepEqual(await healthEvidenceRows(), evidenceBefore);
 
   // The probes themselves were recorded, so the difference is the table, not the bookkeeping.
-  assert.equal(await probeCount(), probesBefore + 6);
+  assert.equal(await probeCount(), probesBefore + 5);
 });

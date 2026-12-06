@@ -264,9 +264,10 @@ export const deliveries = pgTable(
 );
 
 // The admin test console's record: one row per probe the console fired, so the object it left in a
-// real calendar can be listed, counted down and deleted. It is a table of its own on purpose — the
-// health report reads provider_states and deliveries only, so a probe can neither make an Integration
-// look broken nor look healthy. Nothing outside the test console reads this.
+// real calendar can be listed, counted down and deleted. It is a table of its own on purpose: a probe
+// must not write a Provider State row or a Delivery row, because those two are the record of the
+// clinic's real work, and a diagnostic cannot invent a booking or a message. Health reads this table
+// as well, as the newest attempt at the Integration the probe was fired at.
 export const probeObjects = pgTable(
   'probe_objects',
   {
