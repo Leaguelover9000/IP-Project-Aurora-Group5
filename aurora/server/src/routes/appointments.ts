@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { createCalendarEvent, deleteCalendarEvent } from '../calendar.ts';
+import { calendar } from '../integrations/calendar/seam.ts';
+import { findProviderStates } from '../integrations/calendar/state.ts';
 import { db } from '../db/index.ts';
 import { appointmentStatus, appointments, dentists, schedules, services, users, type AppointmentStatus } from '../db/schema.ts';
 import { auth, me, role, type Role } from '../middleware/auth.ts';
@@ -89,10 +90,10 @@ router.post('/', auth, role('patient', 'admin', 'receptionist'), async (req, res
     return appt.appointment_id;
   });
 
-  // The booking is saved. Now add it to Google Calendar (never blocks or breaks the booking).
+  // The booking is saved. Now hand it to every enabled calendar (never blocks or breaks the booking).
   const [booked] = await findAppointments(eq(appointments.appointment_id, appointmentId));
   if (booked) {
-    const eventId = await createCalendarEvent({
+    await calendar.booked({
       appointmentId,
       date: booked.schedule_date,
       startTime: booked.start_time,
@@ -102,9 +103,6 @@ router.post('/', auth, role('patient', 'admin', 'receptionist'), async (req, res
       doctorName: booked.doctor_name,
       serviceName: booked.service_name,
     });
-    if (eventId) {
-      await db.update(appointments).set({ google_event_id: eventId }).where(eq(appointments.appointment_id, appointmentId));
-    }
     await notify(
       await dentistUserId(booked.dentist_id),
       `New booking: ${booked.patient_name} on ${booked.schedule_date} at ${booked.start_time.slice(0, 5)} (${booked.service_name})`,
@@ -152,10 +150,10 @@ router.patch('/:id/attend', auth, role('patient'), async (req, res) => {
 });
 
 // PATCH /api/appointments/:id/cancel  (patient: own only, receptionist and admin: any)
-// Cancelling frees the slot again.
+// Cancelling frees the slot again and removes the appointment from every enabled calendar.
 router.patch('/:id/cancel', auth, role('patient', 'admin', 'receptionist'), async (req, res) => {
   const id = toId(req.params.id, 'Appointment');
-  const eventId = await db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     const [appt] = await tx.select().from(appointments).where(eq(appointments.appointment_id, id)).for('update');
     if (!appt) throw httpError(404, 'Appointment not found');
     if (me(req).role === 'patient' && appt.patient_id !== me(req).user_id) {
@@ -166,11 +164,24 @@ router.patch('/:id/cancel', auth, role('patient', 'admin', 'receptionist'), asyn
     }
     await tx.update(appointments).set({ status: 'Cancelled' }).where(eq(appointments.appointment_id, id));
     await tx.update(schedules).set({ status: 'Open' }).where(eq(schedules.schedule_id, appt.schedule_id));
-    return appt.google_event_id;
   });
 
-  if (eventId) await deleteCalendarEvent(eventId);
+  // Only after the cancellation has committed: a calendar problem cannot undo it.
+  await calendar.cancelled(id);
   res.json({ message: 'Appointment cancelled' });
+});
+
+// GET /api/appointments/:id/providers  (staff; a dentist only for their own appointments)
+// Each enabled calendar's Provider State for one appointment: what it was asked, what it recorded,
+// and why the last attempt failed. No row for a provider means "never attempted", which is normal.
+router.get('/:id/providers', auth, role('admin', 'dentist', 'receptionist', 'assistant'), async (req, res) => {
+  const id = toId(req.params.id, 'Appointment');
+  const [appt] = await findAppointments(eq(appointments.appointment_id, id));
+  if (!appt) throw httpError(404, 'Appointment not found');
+  if (me(req).role === 'dentist' && appt.dentist_id !== me(req).dentist_id) {
+    throw httpError(403, 'This is not your appointment');
+  }
+  res.json(await findProviderStates(id));
 });
 
 // The visit flow: which status can follow which, and who may make the change.

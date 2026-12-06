@@ -29,6 +29,13 @@
       "when": 1796497541560,
       "tag": "0003_clinic_workflow",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796556084782,
+      "tag": "0004_calendar_provider_states",
+      "breakpoints": true
     }
   ]
 }
