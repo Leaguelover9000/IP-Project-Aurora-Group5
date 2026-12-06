@@ -65,9 +65,10 @@ letting it serve a broken clinic:
 - **No calendar provider at all** (both calendar blocks disabled) → refused. A production clinic cannot run blind.
   Development starts with no Integration configured.
 
-Every malformed value — a `PORT` or reminder setting that is not a whole number of 1 or more, a time zone that
-is not a zone, an enabled block's `BAIKAL_URL` that is not a URL, a `RESEND_BASE_URL` that is not one — is
-refused rather than quietly resolved to something else.
+Every malformed value — a `PORT` that is not a whole number of 1 or more, a reminder cadence below `0.05` minutes or
+not a number, a lookahead that is not a whole number of hours, a time zone that is not a zone, an enabled block's
+`BAIKAL_URL` that is not a URL, a `RESEND_BASE_URL` that is not one — is refused rather than quietly resolved to
+something else.
 
 ### Google Calendar (leave the block empty to disable it)
 
