@@ -8,23 +8,40 @@ import type { Service, TreatmentPlan } from '../../lib/types';
 import { useApiMutation, useUser } from '../Page';
 import { Badge } from '../ui';
 
+type PlanDecision = 'Approved' | 'Declined';
+
 export default function Plans({ patientId, plans }: { patientId: number; plans: TreatmentPlan[] }) {
   const user = useUser();
   const canCreate = user.role === 'dentist' || user.role === 'admin';
   const [creating, setCreating] = useState(false);
+  const [responding, setResponding] = useState<{ planId: number; decision: PlanDecision } | null>(null);
+  const [decisionNote, setDecisionNote] = useState('');
   const refresh = [['record', patientId]];
 
   const decide = useApiMutation(
-    ({ id, decision, note }: { id: number; decision: 'Approved' | 'Declined'; note: string }) =>
+    ({ id, decision, note }: { id: number; decision: PlanDecision; note: string }) =>
       api('PATCH', `/records/plans/${id}/decision`, { decision, note }),
-    { success: (_d, v) => `Plan ${v.decision.toLowerCase()}.`, refresh },
+    {
+      success: (_d, v) => `Plan ${v.decision.toLowerCase()}.`,
+      onSuccess: () => {
+        setResponding(null);
+        setDecisionNote('');
+      },
+      refresh,
+    },
   );
   const remove = useApiMutation((id: number) => api('DELETE', `/records/plans/${id}`), { success: 'Plan removed.', refresh });
 
-  function answer(id: number, decision: 'Approved' | 'Declined') {
-    const note = window.prompt(decision === 'Approved' ? 'Any note? (optional)' : 'Why was it declined? (optional)', '');
-    if (note !== null) decide.mutate({ id, decision, note });
+  function startDecision(planId: number, decision: PlanDecision) {
+    setResponding({ planId, decision });
+    setDecisionNote('');
   }
+
+  function cancelDecision() {
+    setResponding(null);
+    setDecisionNote('');
+  }
+
   const bookHref = user.role === 'patient' ? '/book' : `/book?patient=${patientId}`;
 
   return (
@@ -60,7 +77,11 @@ export default function Plans({ patientId, plans }: { patientId: number; plans: 
                 </button>
               )}
             </div>
-            {p.notes && <p className="plan-notes">{p.notes}</p>}
+            {p.notes && (
+              <p className="plan-notes">
+                <strong>Notes for you:</strong> {p.notes}
+              </p>
+            )}
             <div className="table-wrap">
               <table className="plan-table">
                 <thead>
@@ -92,15 +113,54 @@ export default function Plans({ patientId, plans }: { patientId: number; plans: 
             {p.status === 'Proposed' && (
               <div className="plan-actions">
                 <span className="hint">{user.role === 'patient' ? 'Please review this plan:' : "Record the patient's answer:"}</span>
-                <button className="btn btn-sm btn-primary" disabled={decide.isPending} onClick={() => answer(p.plan_id, 'Approved')}>
+                <button className="btn btn-sm btn-primary" disabled={decide.isPending} onClick={() => startDecision(p.plan_id, 'Approved')}>
                   {user.role === 'patient' ? 'Approve' : 'Patient approved'}
                 </button>
-                <button className="btn btn-sm" disabled={decide.isPending} onClick={() => answer(p.plan_id, 'Declined')}>
+                <button className="btn btn-sm" disabled={decide.isPending} onClick={() => startDecision(p.plan_id, 'Declined')}>
                   {user.role === 'patient' ? 'Decline' : 'Patient declined'}
                 </button>
               </div>
             )}
-            {p.decision_note && <div className="hint">Note: {p.decision_note}</div>}
+            {responding?.planId === p.plan_id && (
+              <form
+                className="sub-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  decide.mutate({ id: p.plan_id, decision: responding.decision, note: decisionNote });
+                }}
+              >
+                <h3 className="form-step">
+                  {user.role === 'patient'
+                    ? `${responding.decision === 'Approved' ? 'Approve' : 'Decline'} this plan?`
+                    : `Record that the patient ${responding.decision === 'Approved' ? 'approved' : 'declined'} this plan?`}
+                </h3>
+                <p className="hint">The decision note is optional and is saved separately from the dentist's plan notes.</p>
+                <div className="field">
+                  <label htmlFor={`decision-note-${p.plan_id}`}>Decision note (optional)</label>
+                  <textarea
+                    id={`decision-note-${p.plan_id}`}
+                    rows={3}
+                    maxLength={2000}
+                    value={decisionNote}
+                    onChange={(event) => setDecisionNote(event.target.value)}
+                    placeholder={responding.decision === 'Declined' ? 'Optional reason or note' : 'Optional note'}
+                  />
+                </div>
+                <button className="btn btn-primary" disabled={decide.isPending}>
+                  {user.role === 'patient'
+                    ? `Confirm ${responding.decision.toLowerCase()}`
+                    : `Record patient ${responding.decision.toLowerCase()}`}
+                </button>{' '}
+                <button type="button" className="btn" disabled={decide.isPending} onClick={cancelDecision}>
+                  Cancel
+                </button>
+              </form>
+            )}
+            {p.decision_note && (
+              <div className="hint">
+                <strong>Decision note:</strong> {p.decision_note}
+              </div>
+            )}
             {p.status === 'Declined' && user.role !== 'assistant' && (
               <div className="hint">
                 Declined{p.decided_at ? ` on ${fmtStamp(p.decided_at)}` : ''}. Talk about other options, or <a href={bookHref}>book another consultation</a>.

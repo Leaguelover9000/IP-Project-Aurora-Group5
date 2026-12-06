@@ -54,13 +54,11 @@ function MyAppointments() {
             </td>
             <td className="actions">
               {['Pending', 'Confirmed'].includes(a.status) &&
-                (a.patient_confirmed_at ? (
-                  <span className="hint">You confirmed ✓ </span>
-                ) : (
+                !a.patient_confirmed_at && (
                   <button className="btn btn-sm btn-primary" disabled={attend.isPending} onClick={() => attend.mutate(a.appointment_id)}>
                     I'll be there
                   </button>
-                ))}
+                )}
               {['Pending', 'Confirmed'].includes(a.status) && (
                 <button
                   className="btn btn-sm btn-danger"

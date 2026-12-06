@@ -5,6 +5,13 @@ import type { Message, MySlot } from '../../lib/types';
 import { Page, useApiMutation } from '../Page';
 import { Badge, DataTable } from '../ui';
 
+function endAfter(start: string, duration: number) {
+  const [hours, minutes] = start.split(':').map(Number);
+  const end = hours * 60 + minutes + duration;
+  if (!Number.isFinite(end) || end >= 24 * 60) return '';
+  return `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}`;
+}
+
 export default function DentistSchedulePage() {
   return (
     <Page roles={['dentist']}>
@@ -14,7 +21,7 @@ export default function DentistSchedulePage() {
 }
 
 function DentistSchedule() {
-  const [form, setForm] = useState({ schedule_date: dateStr(1), start_time: '09:00', end_time: '12:00', slot_minutes: '30' });
+  const [form, setForm] = useState({ schedule_date: dateStr(1), start_time: '09:00', end_time: '09:30', slot_minutes: '30' });
 
   const { data = [], isPending, error } = useQuery({
     queryKey: ['schedules', 'me'],
@@ -35,6 +42,18 @@ function DentistSchedule() {
     add.mutate(form);
   }
   const set = (key: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
+  const setStartTime = (start_time: string) =>
+    setForm((current) => ({
+      ...current,
+      start_time,
+      end_time: current.slot_minutes ? endAfter(start_time, Number(current.slot_minutes)) : current.end_time,
+    }));
+  const setSlotLength = (slot_minutes: string) =>
+    setForm((current) => ({
+      ...current,
+      slot_minutes,
+      end_time: slot_minutes ? endAfter(current.start_time, Number(slot_minutes)) : current.end_time,
+    }));
 
   return (
     <>
@@ -47,7 +66,7 @@ function DentistSchedule() {
           </div>
           <div className="field">
             <label>From</label>
-            <input type="time" required value={form.start_time} onChange={set('start_time')} />
+            <input type="time" required value={form.start_time} onChange={(e) => setStartTime(e.target.value)} />
           </div>
           <div className="field">
             <label>To</label>
@@ -55,7 +74,7 @@ function DentistSchedule() {
           </div>
           <div className="field">
             <label>Slot length</label>
-            <select value={form.slot_minutes} onChange={set('slot_minutes')}>
+            <select value={form.slot_minutes} onChange={(e) => setSlotLength(e.target.value)}>
               <option value="30">30 minutes</option>
               <option value="45">45 minutes</option>
               <option value="60">1 hour</option>
@@ -67,7 +86,7 @@ function DentistSchedule() {
           </button>
         </form>
         <p className="hint" style={{ margin: '10px 0 0' }}>
-          Example: 09:00 to 12:00 with 30-minute slots creates 6 slots.
+          For a set slot length, To starts as From plus the selected duration. Extend To to create consecutive slots; for example, 09:00 to 12:00 with 30-minute slots creates 6 slots.
         </p>
       </div>
 
