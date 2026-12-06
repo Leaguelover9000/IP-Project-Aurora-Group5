@@ -86,9 +86,10 @@ interface ServerProcess {
 
 /**
  * Starts the real server as a deploy does. Every Integration is blanked in the child's environment,
- * so no boot depends on what this machine's shell or server/.env happens to hold.
+ * so no boot depends on what this machine's shell or server/.env happens to hold; `overrides` is how
+ * a test asks for the environment a particular deploy would have (production, say).
  */
-function startServer(databaseUrl: string, port: number): ServerProcess {
+function startServer(databaseUrl: string, port: number, overrides: Record<string, string> = {}): ServerProcess {
   const child = spawn(process.execPath, ['src/index.ts'], {
     cwd: serverDir,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -107,6 +108,7 @@ function startServer(databaseUrl: string, port: number): ServerProcess {
       BAIKAL_CALENDAR_PATH: '',
       RESEND_API_KEY: '',
       EMAIL_FROM: '',
+      ...overrides,
     },
   });
 
@@ -241,6 +243,42 @@ test('restarting an already up-to-date database is a no-op that still starts cle
     assert.equal(await count(url, 'drizzle.__drizzle_migrations'), versionsAfterFirstBoot);
   } finally {
     await second.stop();
+  }
+});
+
+// Ticket 09's last condition, verified the way a deploy meets it: the same source, the same empty
+// database, and only the environment changed. Configuration refuses in production (S6 checks the
+// loader itself; this checks the process) and the refusal happens before the migrations, so nothing
+// has touched the database and nothing is listening.
+test('production refuses to start with no calendar configured; development starts normally', async () => {
+  const production = await useThrowawayDatabase();
+  const productionPort = await freePort();
+  const refused = startServer(production.url, productionPort, {
+    NODE_ENV: 'production',
+    JWT_SECRET: 'a-long-random-production-secret-for-the-boot-test',
+  });
+
+  assert.equal(await refused.exitCode(), 1, `expected a refused start:\n${refused.output()}`);
+  const refusal = refused.output();
+  assert.match(refusal, /No calendar provider is configured/);
+  assert.match(refusal, /GOOGLE_CALENDAR_ID|BAIKAL_URL/); // it names what to set, not just that it is wrong
+  assert.doesNotMatch(refusal, STEPS.integrations);
+  assert.doesNotMatch(refusal, STEPS.migrations);
+  assert.doesNotMatch(refusal, STEPS.listener);
+  assert.equal(await probePort(productionPort), 'refused');
+  assert.equal(await count(production.url, `information_schema.tables WHERE table_schema = 'public'`), 0);
+
+  // The same environment, not in production: no calendar is normal, and the clinic still runs.
+  const development = await useThrowawayDatabase();
+  const developmentPort = await freePort();
+  const started = startServer(development.url, developmentPort, { NODE_ENV: 'development' });
+  try {
+    await started.waitFor(STEPS.listener);
+    await started.waitFor(STEPS.backgroundJob);
+    assert.match(started.output(), /googleCalendar\s+disabled/);
+    assert.match(started.output(), /baikal\s+disabled/);
+  } finally {
+    await started.stop();
   }
 });
 

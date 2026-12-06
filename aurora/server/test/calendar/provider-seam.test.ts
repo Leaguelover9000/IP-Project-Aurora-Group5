@@ -120,6 +120,45 @@ test('a failing removal is recorded as failed, keeps the identity, and the comma
   ]);
 });
 
+test('a removal recorded as deleted is never re-issued: the next lifecycle change is a no-op', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-9' });
+  const seam = createCalendarSeam([google]);
+
+  await seam.booked(facts(appointmentId));
+  await seam.completed(appointmentId); // In Progress: the event is removed
+
+  // A provider that answers 410 to a second delete. The ordinary progression In Progress -> Done
+  // asks for the removal again, and `deleted` is never left, so it must not reach the provider.
+  google.failures.remove = 'Google Calendar said 410 Gone';
+  await assert.doesNotReject(seam.completed(appointmentId));
+
+  assert.deepEqual(google.calls.slice(1), [{ command: 'remove', identity: 'google-event-9' }]);
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'deleted', external_identity: 'google-event-9', last_error: null },
+  ]);
+});
+
+test('a failed removal is retried on the next lifecycle change and settles on success', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-9' });
+  const seam = createCalendarSeam([google]);
+
+  await seam.booked(facts(appointmentId));
+  google.failures.remove = 'Google Calendar said 503';
+  await seam.cancelled(appointmentId);
+  google.failures.remove = null;
+  await seam.completed(appointmentId);
+
+  assert.deepEqual(google.calls.slice(1), [
+    { command: 'remove', identity: 'google-event-9' },
+    { command: 'remove', identity: 'google-event-9' },
+  ]);
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'deleted', external_identity: 'google-event-9', last_error: null },
+  ]);
+});
+
 test('a failed provider is retried on the next touch, and success clears the error', async () => {
   const appointmentId = await seedAppointment(api, clinic);
   const google = fakeProvider('google', { identity: 'google-event-9' });

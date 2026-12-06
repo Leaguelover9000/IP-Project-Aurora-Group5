@@ -10,16 +10,31 @@
 // (configuredProviders) and is not special-cased to Google: ticket 08 adds an adapter, ticket 09
 // adds the time bounds and retry policy, and neither touches the commands.
 //
-// Two rules the seam keeps:
-//   * a provider failure is recorded, never thrown — a calendar problem must not break a booking;
+// The fan-out has three rules, and they exist because the database transaction has already
+// committed by the time any of this runs:
+//
+//   * a provider failure is recorded, never thrown — a calendar problem must not break a booking,
+//   * every attempt is bounded, and the whole fan-out is bounded, so a provider that accepts the
+//     connection and then says nothing cannot hold a booking response open (see the two constants
+//     below). A provider the budget never reached is recorded as `pending`: due, not attempted,
+//     and not falsely `failed`,
 //   * an appointment with no external record is a normal state, not an error. No identity means the
 //     provider was never asked, so asking it to remove something would be a lie.
+//
+// Two guards keep a retry honest rather than merely repeating a lost command. A create is re-issued
+// only while the appointment is still going ahead (its status is read at retry time, so a cancelled
+// or completed appointment never gets an event written for it), and a removal whose recorded state
+// is already `deleted` is a no-op: the state table says `deleted` is never left, and a provider that
+// answers 410 to a second delete must not be able to flip a settled row to `failed`.
+import { eq } from 'drizzle-orm';
 import { calendarEnabled } from '../../calendar.ts';
 import { config } from '../../config.ts';
+import { db } from '../../db/index.ts';
+import { appointments, type AppointmentStatus } from '../../db/schema.ts';
 import { baikalCalendarProvider } from './baikal.ts';
 import { googleCalendarProvider } from './google.ts';
 import type { AppointmentCommand, AppointmentFacts, CalendarProvider } from './provider.ts';
-import { recordedIdentity, saveProviderState } from './state.ts';
+import { recordedProviderState, saveProviderState } from './state.ts';
 
 export interface CalendarSeam {
   /** The providers currently enabled, in the order they are attempted. */
@@ -30,35 +45,139 @@ export interface CalendarSeam {
   dentistDeleted(appointmentIds: readonly number[]): Promise<void>;
 }
 
+/**
+ * How long one provider's attempt may take before the seam stops waiting for it.
+ *
+ * A healthy Google insert or CalDAV write answers in hundreds of milliseconds, so this is generous;
+ * it is also tighter than the CalDAV transport's own 8s abort (caldav.ts, CALDAV_TIMEOUT_MS), so the
+ * seam is always the bound a request actually feels. A provider that runs past it keeps its own
+ * abort and is abandoned here: the command is recorded `failed` and stays due for the next touch.
+ */
+export const PROVIDER_ATTEMPT_TIMEOUT_MS = 2_000;
+
+/**
+ * How long one command may spend on external work in total, across every provider.
+ *
+ * Two providers that each hang cost the second only what the first left over, so the time a request
+ * spends on calendars cannot grow with the number of providers — and cannot be unbounded. It is also
+ * below the process's 10s shutdown drain (index.ts, DRAIN_TIMEOUT_MS), so a redeploy never cuts an
+ * external fan-out in half.
+ */
+export const EXTERNAL_WORK_BUDGET_MS = 3_000;
+
+/** The bounds one fan-out runs under. Tests shorten them; the process uses the two constants above. */
+export interface FanOutBounds {
+  /** How long one provider's attempt may take. Default: PROVIDER_ATTEMPT_TIMEOUT_MS. */
+  readonly attemptTimeoutMs?: number;
+  /** How long the whole fan-out may spend on external work. Default: EXTERNAL_WORK_BUDGET_MS. */
+  readonly budgetMs?: number;
+}
+
+interface ResolvedBounds {
+  readonly attemptTimeoutMs: number;
+  readonly budgetMs: number;
+}
+
+/**
+ * The statuses in which a create is still the right command. `Cancelled` means the event must not
+ * exist; `In Progress` and `Done` are the completion path, whose command is a removal. Any other
+ * status means the appointment is still going ahead and the calendar should show it.
+ */
+const CREATE_DUE_STATUSES: readonly AppointmentStatus[] = ['Pending', 'Confirmed', 'Checked In'];
+
+/**
+ * An attempt the seam is still waiting for. Once the bound passes, the seam settles the row itself
+ * and sets `abandoned`, so a late answer cannot reseat a state a later command may already have
+ * moved — the row stays the record of what the operator was told.
+ */
+interface Attempt {
+  abandoned: boolean;
+}
+
 function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * The identity a provider already has for this appointment: the recorded Provider State first, then
- * the appointment's own identity column (how bookings made before Provider State existed are still
- * removable). Null means "never written to this provider", which is a normal state.
- */
-async function existingIdentity(provider: CalendarProvider, appointmentId: number): Promise<string | null> {
-  const recorded = await recordedIdentity(appointmentId, provider.name);
-  if (recorded) return recorded;
-  return (await provider.appointmentIdentity?.read(appointmentId)) ?? null;
+/** The reason a row carries when the seam stopped waiting. It names the bound: a timeout and a refusal are different problems. */
+function boundReason(ms: number): string {
+  return `the provider did not answer within ${ms}ms`;
 }
 
-// Issue the command to one provider: pending first, then created/deleted, or failed with the reason.
-async function create(provider: CalendarProvider, appointment: AppointmentFacts): Promise<void> {
+function budgetReason(ms: number): string {
+  return `not attempted: the request's ${ms}ms budget for external work was already spent`;
+}
+
+/** Resolves true when the work settles inside the bound, false when the bound is reached first. */
+async function settlesWithin(work: Promise<void>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const bound = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+    timer.unref(); // a bound that is never reached must not keep the process alive
+  });
+  try {
+    return await Promise.race([work.then(() => true), bound]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Whether the appointment still exists and is in a state that wants an event. Read at attempt time. */
+async function createIsDue(appointmentId: number): Promise<boolean> {
+  const [row] = await db
+    .select({ status: appointments.status })
+    .from(appointments)
+    .where(eq(appointments.appointment_id, appointmentId));
+  return row !== undefined && CREATE_DUE_STATUSES.includes(row.status);
+}
+
+/** The appointments one command is about, in the order the command named them. */
+function appointmentIdsOf(command: AppointmentCommand): readonly number[] {
+  switch (command.kind) {
+    case 'booked':
+      return [command.appointment.appointmentId];
+    case 'cancelled':
+    case 'completed':
+      return [command.appointmentId];
+    case 'dentistDeleted':
+      return command.appointmentIds;
+  }
+}
+
+// Issue a create to one provider: pending first, then created, or failed with the reason.
+async function create(provider: CalendarProvider, appointment: AppointmentFacts, attempt: Attempt): Promise<void> {
   // Whatever identity is already recorded stays: a re-issued create must not forget the object it
   // already made, or a retry would lose the only handle on an event that does exist.
-  const known = await recordedIdentity(appointment.appointmentId, provider.name);
+  const known = await recordedProviderState(appointment.appointmentId, provider.name);
+  if (attempt.abandoned) return;
+
+  // `deleted` is never left — a deleted appointment does not come back onto the calendar.
+  if (known?.state === 'deleted') return;
+
+  if (!(await createIsDue(appointment.appointmentId))) {
+    if (attempt.abandoned || known === null) return; // never asked and nothing due: no row, no call
+    // The command stopped being due. Nothing exists in this calendar for the appointment and nothing
+    // is wanted, which is exactly what `deleted` means; recording it keeps a stale failure from
+    // reporting a broken calendar that simply has nothing left to do.
+    await saveProviderState({
+      appointmentId: appointment.appointmentId,
+      provider: provider.name,
+      state: 'deleted',
+      externalIdentity: known.externalIdentity,
+      lastError: null,
+    });
+    return;
+  }
+
   await saveProviderState({
     appointmentId: appointment.appointmentId,
     provider: provider.name,
     state: 'pending',
-    externalIdentity: known,
+    externalIdentity: known?.externalIdentity ?? null,
     lastError: null,
   });
   try {
     const identity = await provider.create(appointment);
+    if (attempt.abandoned) return; // the bound already settled this row; a late answer must not reseat it
     await provider.appointmentIdentity?.write(appointment.appointmentId, identity);
     await saveProviderState({
       appointmentId: appointment.appointmentId,
@@ -68,19 +187,48 @@ async function create(provider: CalendarProvider, appointment: AppointmentFacts)
       lastError: null,
     });
   } catch (error) {
+    if (attempt.abandoned) return;
     await saveProviderState({
       appointmentId: appointment.appointmentId,
       provider: provider.name,
       state: 'failed',
-      externalIdentity: known,
+      externalIdentity: known?.externalIdentity ?? null,
       lastError: reason(error),
     });
   }
 }
 
-async function remove(provider: CalendarProvider, appointmentId: number): Promise<void> {
-  const identity = await existingIdentity(provider, appointmentId);
-  if (!identity) return; // nothing was ever written: a normal state, not an error
+async function remove(provider: CalendarProvider, appointmentId: number, attempt: Attempt): Promise<void> {
+  const known = await recordedProviderState(appointmentId, provider.name);
+  if (attempt.abandoned) return;
+
+  // Already gone: a second removal is a no-op, never another provider call. Without this guard the
+  // ordinary In Progress -> Done progression asks a provider to delete what it has already deleted,
+  // and a 410 would turn a settled `deleted` row into a `failed` one that the health endpoint
+  // reports — a lie about a calendar that is doing exactly what it was told.
+  if (known?.state === 'deleted') return;
+
+  // The recorded identity first, then the appointment's own column: how bookings made before
+  // Provider State existed are still removable. Null means "never written to this provider".
+  const identity = known?.externalIdentity ?? (await provider.appointmentIdentity?.read(appointmentId)) ?? null;
+  if (attempt.abandoned) return;
+
+  if (!identity) {
+    if (known?.state === 'failed') {
+      // A failed attempt that recorded no identity never produced an object, so there is nothing to
+      // remove and nothing left to retry: settle the row where the state table allows.
+      await saveProviderState({
+        appointmentId,
+        provider: provider.name,
+        state: 'deleted',
+        externalIdentity: null,
+        lastError: null,
+      });
+      return;
+    }
+    return; // nothing was ever written: a normal state, not an error
+  }
+
   await saveProviderState({
     appointmentId,
     provider: provider.name,
@@ -90,6 +238,7 @@ async function remove(provider: CalendarProvider, appointmentId: number): Promis
   });
   try {
     await provider.remove(identity);
+    if (attempt.abandoned) return;
     await saveProviderState({
       appointmentId,
       provider: provider.name,
@@ -99,6 +248,7 @@ async function remove(provider: CalendarProvider, appointmentId: number): Promis
     });
   } catch (error) {
     // The identity stays recorded, so the command is still due and the next touch retries it.
+    if (attempt.abandoned) return;
     await saveProviderState({
       appointmentId,
       provider: provider.name,
@@ -109,48 +259,131 @@ async function remove(provider: CalendarProvider, appointmentId: number): Promis
   }
 }
 
-async function apply(provider: CalendarProvider, command: AppointmentCommand): Promise<void> {
+async function apply(provider: CalendarProvider, command: AppointmentCommand, attempt: Attempt): Promise<void> {
   switch (command.kind) {
     case 'booked':
-      return create(provider, command.appointment);
+      return create(provider, command.appointment, attempt);
     case 'cancelled':
     case 'completed':
-      return remove(provider, command.appointmentId);
+      return remove(provider, command.appointmentId, attempt);
     case 'dentistDeleted':
-      for (const appointmentId of command.appointmentIds) await remove(provider, appointmentId);
+      for (const appointmentId of command.appointmentIds) {
+        if (attempt.abandoned) return;
+        await remove(provider, appointmentId, attempt);
+      }
   }
 }
 
-// One provider's attempt. Anything that escapes the bookkeeping above — including the database
-// refusing to record the attempt — is logged and goes no further: the booking already committed.
-async function attempt(provider: CalendarProvider, command: AppointmentCommand): Promise<void> {
+/**
+ * The command itself, with its bookkeeping. Anything that escapes it — including the database
+ * refusing to record the attempt — is logged and goes no further: the booking already committed.
+ */
+async function record(provider: CalendarProvider, command: AppointmentCommand, attempt: Attempt): Promise<void> {
   try {
-    await apply(provider, command);
+    await apply(provider, command, attempt);
   } catch (error) {
     console.error(`Calendar (${provider.name}): could not record the attempt:`, error);
   }
 }
 
-async function dispatch(providers: readonly CalendarProvider[], command: AppointmentCommand): Promise<void> {
-  for (const provider of providers) await attempt(provider, command);
+/**
+ * Settles the row for a command the seam did not finish, so the record is never left ambiguous.
+ * `failed` is an attempt that ran out of time; `pending` is a command the budget never reached — due
+ * and untouched. Both keep whatever identity was already recorded, and neither touches a row that
+ * already says `deleted`, because that state is never left.
+ */
+async function settle(
+  provider: CalendarProvider,
+  command: AppointmentCommand,
+  state: 'failed' | 'pending',
+  lastError: string,
+): Promise<void> {
+  try {
+    for (const appointmentId of appointmentIdsOf(command)) {
+      const known = await recordedProviderState(appointmentId, provider.name);
+      if (known?.state === 'deleted') continue;
+      await saveProviderState({
+        appointmentId,
+        provider: provider.name,
+        state,
+        externalIdentity: known?.externalIdentity ?? null,
+        lastError,
+      });
+    }
+  } catch (error) {
+    console.error(`Calendar (${provider.name}): could not record the unfinished attempt:`, error);
+  }
 }
 
-/** A command surface over exactly these providers. Pure apart from the Provider State rows it writes. */
-export function createCalendarSeam(providers: readonly CalendarProvider[]): CalendarSeam {
+/**
+ * One provider's attempt, bounded. This is the only place the seam waits on a provider: when the
+ * bound passes, the attempt is abandoned and its row is settled as `failed` here — rather than left
+ * `pending` forever, which would say "still trying" about a provider that is not going to answer.
+ */
+async function attempt(
+  provider: CalendarProvider,
+  command: AppointmentCommand,
+  boundMs: number,
+): Promise<void> {
+  const attempt: Attempt = { abandoned: false };
+  if (await settlesWithin(record(provider, command, attempt), boundMs)) return;
+
+  attempt.abandoned = true;
+  console.warn(`Calendar (${provider.name}): ${boundReason(boundMs)}; recorded as failed and left due.`);
+  await settle(provider, command, 'failed', boundReason(boundMs));
+}
+
+/**
+ * Fan out one command. Providers are attempted in registry order, each inside its own bound, and
+ * the whole fan-out inside one budget: a provider that hangs costs the ones after it only what is
+ * left of the budget, and a provider the budget never reached is recorded as due instead of being
+ * skipped silently or blamed for a failure it never got the chance to have.
+ */
+async function dispatch(
+  providers: readonly CalendarProvider[],
+  command: AppointmentCommand,
+  bounds: ResolvedBounds,
+): Promise<void> {
+  const deadline = Date.now() + bounds.budgetMs;
+  for (const provider of providers) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      console.warn(`Calendar (${provider.name}): ${budgetReason(bounds.budgetMs)}`);
+      await settle(provider, command, 'pending', budgetReason(bounds.budgetMs));
+      continue;
+    }
+    await attempt(provider, command, Math.min(bounds.attemptTimeoutMs, remaining));
+  }
+}
+
+function resolveBounds(bounds: FanOutBounds = {}): ResolvedBounds {
+  return {
+    attemptTimeoutMs: bounds.attemptTimeoutMs ?? PROVIDER_ATTEMPT_TIMEOUT_MS,
+    budgetMs: bounds.budgetMs ?? EXTERNAL_WORK_BUDGET_MS,
+  };
+}
+
+/**
+ * A command surface over exactly these providers. Pure apart from the Provider State rows it writes.
+ * The bounds are for tests that cannot afford the process's real ones; production uses the defaults.
+ */
+export function createCalendarSeam(providers: readonly CalendarProvider[], bounds?: FanOutBounds): CalendarSeam {
   const registry = [...providers];
+  const resolved = resolveBounds(bounds);
   return {
     providers: registry,
-    booked: (appointment) => dispatch(registry, { kind: 'booked', appointment }),
-    cancelled: (appointmentId) => dispatch(registry, { kind: 'cancelled', appointmentId }),
-    completed: (appointmentId) => dispatch(registry, { kind: 'completed', appointmentId }),
-    dentistDeleted: (appointmentIds) => dispatch(registry, { kind: 'dentistDeleted', appointmentIds }),
+    booked: (appointment) => dispatch(registry, { kind: 'booked', appointment }, resolved),
+    cancelled: (appointmentId) => dispatch(registry, { kind: 'cancelled', appointmentId }, resolved),
+    completed: (appointmentId) => dispatch(registry, { kind: 'completed', appointmentId }, resolved),
+    dentistDeleted: (appointmentIds) => dispatch(registry, { kind: 'dentistDeleted', appointmentIds }, resolved),
   };
 }
 
 /**
  * The provider set configuration describes, decided once at startup: a provider is in the registry
  * exactly when its Integration is enabled, so either calendar works on its own and both work
- * together. An empty registry is normal in development.
+ * together. An empty registry is normal in development; in production configuration has already
+ * refused to start without a calendar.
  */
 export function configuredProviders(): CalendarProvider[] {
   const providers: CalendarProvider[] = [];
@@ -169,13 +402,14 @@ export function useCalendarProviders(providers: readonly CalendarProvider[]): vo
   activeProviders = [...providers];
 }
 
-/** The process-wide command surface, over the configured providers. */
+/** The process-wide command surface, over the configured providers, at the process's bounds. */
 export const calendar: CalendarSeam = {
   get providers() {
     return activeProviders;
   },
-  booked: (appointment) => dispatch(activeProviders, { kind: 'booked', appointment }),
-  cancelled: (appointmentId) => dispatch(activeProviders, { kind: 'cancelled', appointmentId }),
-  completed: (appointmentId) => dispatch(activeProviders, { kind: 'completed', appointmentId }),
-  dentistDeleted: (appointmentIds) => dispatch(activeProviders, { kind: 'dentistDeleted', appointmentIds }),
+  booked: (appointment) => dispatch(activeProviders, { kind: 'booked', appointment }, resolveBounds()),
+  cancelled: (appointmentId) => dispatch(activeProviders, { kind: 'cancelled', appointmentId }, resolveBounds()),
+  completed: (appointmentId) => dispatch(activeProviders, { kind: 'completed', appointmentId }, resolveBounds()),
+  dentistDeleted: (appointmentIds) =>
+    dispatch(activeProviders, { kind: 'dentistDeleted', appointmentIds }, resolveBounds()),
 };
