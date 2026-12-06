@@ -158,7 +158,31 @@ function refusal(method: string, path: string, response: CalDavResponse): Error 
   return new Error(`Baikal answered ${response.status} to ${method} ${path}${detail ? `: ${detail}` : ''}`);
 }
 
-export function baikalCalendarProvider(options: BaikalProviderOptions = {}): CalendarProvider {
+/**
+ * One adapter's connection: the settings it resolved, the headers every call carries, and the protocol
+ * steps the appointment commands and the test console's probes both need. Each step is written once,
+ * here, so a probe cannot drift from an appointment and the file stays the only place that knows
+ * CalDAV.
+ */
+interface BaikalSession {
+  /** The calendar collection's absolute path on the server, the URL's prefix included. */
+  readonly calendarPath: string;
+  /** The zone the appointment's stored date and times are wall-clock values in. */
+  readonly clinicTimezone: string;
+  readonly authHeaders: Readonly<Record<string, string>>;
+  send(request: CalDavRequest): Promise<CalDavResponse>;
+  urlOf(path: string): string;
+  /** The ETag the server currently reports for a resource, or null when the resource is not there. */
+  readEtag(path: string): Promise<string | null>;
+  /** The identity a write just produced, as the encoded form stored outside. */
+  writtenIdentity(path: string, response: CalDavResponse): Promise<string>;
+  /** A `PUT` guarded by an ETag, with one re-read-and-retry when the server calls that ETag stale. */
+  putGuarded(url: string, path: string, etag: string, body: string): Promise<CalDavResponse>;
+  /** The `DELETE` every removal uses, with the same one-retry recovery. */
+  remove(identity: string): Promise<void>;
+}
+
+function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
   const settings: BaikalSettings = {
     url: options.url ?? config.baikalUrl,
     username: options.username ?? config.baikalUsername,
@@ -166,7 +190,6 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
     calendarPath: options.calendarPath ?? config.baikalCalendarPath,
     clinicTimezone: options.clinicTimezone ?? config.clinicTimezone,
   };
-  const now = options.now ?? (() => new Date());
 
   const base = new URL(settings.url);
   // A server mounted under a prefix (Baikal's own is /dav.php) keeps that prefix in every resource
@@ -183,7 +206,6 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
 
   const urlOf = (path: string) => `${base.origin}${path}`;
 
-  /** The ETag the server currently reports for a resource, or null when the resource is not there. */
   async function readEtag(path: string): Promise<string | null> {
     const response = await send({
       method: 'PROPFIND',
@@ -218,7 +240,6 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
     return encodeIdentity({ path, etag });
   }
 
-  /** A `PUT` guarded by an ETag, with one re-read-and-retry when the server calls that ETag stale. */
   async function putGuarded(url: string, path: string, etag: string, body: string): Promise<CalDavResponse> {
     const first = await send({
       method: 'PUT',
@@ -247,62 +268,132 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
     return retried;
   }
 
+  async function remove(identity: string): Promise<void> {
+    const { path, etag } = decodeIdentity(identity);
+    const url = urlOf(path);
+
+    const first = await send({
+      method: 'DELETE',
+      url,
+      headers: { ...authHeaders, ...(etag ? { 'If-Match': etag } : {}) },
+      body: null,
+    });
+    if (isGone(first.status)) return;
+    if (first.status !== 412) throw refusal('DELETE', path, first);
+
+    // The ETag went stale: read the current one and retry exactly once. If the object is gone, the
+    // delete has achieved what it was asked to do.
+    const reread = await readEtag(path);
+    if (reread === null) return;
+
+    const retried = await send({
+      method: 'DELETE',
+      url,
+      headers: { ...authHeaders, 'If-Match': reread },
+      body: null,
+    });
+    if (isGone(retried.status)) return;
+    if (retried.status === 412) {
+      throw new Error(`Baikal refused the delete of ${path} twice as stale (If-Match ${reread}).`);
+    }
+    throw refusal('DELETE', path, retried);
+  }
+
+  return {
+    calendarPath: joinPath(prefix, settings.calendarPath),
+    clinicTimezone: settings.clinicTimezone,
+    authHeaders,
+    send,
+    urlOf,
+    readEtag,
+    writtenIdentity,
+    putGuarded,
+    remove,
+  };
+}
+
+export function baikalCalendarProvider(options: BaikalProviderOptions = {}): CalendarProvider {
+  const session = baikalSession(options);
+  const now = options.now ?? (() => new Date());
+
   return {
     name: BAIKAL_PROVIDER,
 
     async create(appointment: AppointmentFacts): Promise<string> {
-      const path = objectPath(joinPath(prefix, settings.calendarPath), appointment.appointmentId);
-      const url = urlOf(path);
-      const body = buildEvent(appointment, { clinicTimezone: settings.clinicTimezone, now: now() });
+      const path = objectPath(session.calendarPath, appointment.appointmentId);
+      const url = session.urlOf(path);
+      const body = buildEvent(appointment, { clinicTimezone: session.clinicTimezone, now: now() });
 
-      const created = await send({
+      const created = await session.send({
         method: 'PUT',
         url,
-        headers: { ...authHeaders, 'Content-Type': CALENDAR_CONTENT_TYPE, 'If-None-Match': '*' },
+        headers: { ...session.authHeaders, 'Content-Type': CALENDAR_CONTENT_TYPE, 'If-None-Match': '*' },
         body,
       });
 
-      if (isSuccess(created.status)) return await writtenIdentity(path, created);
+      if (isSuccess(created.status)) return await session.writtenIdentity(path, created);
       if (created.status !== 412) throw refusal('PUT', path, created);
 
       // 412 on "must not already exist": this appointment already has its object, so this run is a
       // retry. Keep the one object and bring it up to date under the ETag it already has.
-      const existing = await readEtag(path);
+      const existing = await session.readEtag(path);
       if (existing === null) {
         throw new Error(`Baikal refused ${path} as already existing, then reported it missing.`);
       }
-      return await writtenIdentity(path, await putGuarded(url, path, existing, body));
+      return await session.writtenIdentity(path, await session.putGuarded(url, path, existing, body));
     },
 
-    async remove(identity: string): Promise<void> {
-      const { path, etag } = decodeIdentity(identity);
-      const url = urlOf(path);
+    remove: (identity) => session.remove(identity),
+  };
+}
 
-      const first = await send({
-        method: 'DELETE',
+/**
+ * The resource name of one probe's calendar object: derived from the probe id, so a retried write of
+ * the same probe addresses the object it already made.
+ */
+export function probeResourceName(probeId: number): string {
+  return `aurora-probe-${probeId}.ics`;
+}
+
+/** What the test console needs of the adapter: write one object under its own name, then remove it. */
+export interface BaikalProbeWriter {
+  /** Writes the probe's object and returns the stored identity (path + ETag, encoded). */
+  write(probeId: number, ics: string): Promise<string>;
+  /** Removes an object by its encoded identity, recovering a stale ETag exactly as an appointment does. */
+  remove(identity: string): Promise<void>;
+}
+
+/**
+ * The adapter's protocol applied to an object that is not an appointment. It is the same `PUT` /
+ * `If-None-Match: *` / ETag-guarded `DELETE` the appointment path uses, because the probe exists to
+ * prove that path's credentials and permissions work — a second, simpler write would prove less.
+ */
+export function baikalProbeWriter(options: BaikalProviderOptions = {}): BaikalProbeWriter {
+  const session = baikalSession(options);
+
+  return {
+    async write(probeId: number, ics: string): Promise<string> {
+      const path = joinPath(session.calendarPath, probeResourceName(probeId));
+      const url = session.urlOf(path);
+
+      const created = await session.send({
+        method: 'PUT',
         url,
-        headers: { ...authHeaders, ...(etag ? { 'If-Match': etag } : {}) },
-        body: null,
+        headers: { ...session.authHeaders, 'Content-Type': CALENDAR_CONTENT_TYPE, 'If-None-Match': '*' },
+        body: ics,
       });
-      if (isGone(first.status)) return;
-      if (first.status !== 412) throw refusal('DELETE', path, first);
+      if (isSuccess(created.status)) return await session.writtenIdentity(path, created);
+      if (created.status !== 412) throw refusal('PUT', path, created);
 
-      // The ETag went stale: read the current one and retry exactly once. If the object is gone, the
-      // delete has achieved what it was asked to do.
-      const reread = await readEtag(path);
-      if (reread === null) return;
-
-      const retried = await send({
-        method: 'DELETE',
-        url,
-        headers: { ...authHeaders, 'If-Match': reread },
-        body: null,
-      });
-      if (isGone(retried.status)) return;
-      if (retried.status === 412) {
-        throw new Error(`Baikal refused the delete of ${path} twice as stale (If-Match ${reread}).`);
+      // The id is fresh, so an existing object can only be an earlier attempt of this same probe: its
+      // object is the one to keep, brought up to date under the ETag it already has.
+      const existing = await session.readEtag(path);
+      if (existing === null) {
+        throw new Error(`Baikal refused ${path} as already existing, then reported it missing.`);
       }
-      throw refusal('DELETE', path, retried);
+      return await session.writtenIdentity(path, await session.putGuarded(url, path, existing, ics));
     },
+
+    remove: (identity) => session.remove(identity),
   };
 }

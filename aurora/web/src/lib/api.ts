@@ -97,6 +97,7 @@ export const MENUS: Record<Role, [string, string][]> = {
     ['/users', 'Users'],
     ['/inventory', 'Inventory'],
     ['/reports', 'Reports'],
+    ['/admin-testing', 'Test console'],
   ],
 };
 

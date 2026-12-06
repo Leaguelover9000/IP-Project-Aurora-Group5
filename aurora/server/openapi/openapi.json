@@ -4,7 +4,7 @@
     "title": "Aurora API",
     "version": "2.0.0",
     "summary": "The dental clinic's HTTP API, described by hand and kept true by a conformance test.",
-    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\" — and it declares that input: a request body, or, for a filtering `GET`, the query parameters it checks.\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nEvery route the server mounts is described here, and there is no exemption and no partial list: the five clinical modules — appointments with the visit flow and the per-provider calendar records, records with the odontogram, treatment plans and visits, patients, dentists and the availability schedules the booking form reads — sit beside the five operational ones: users, services, inventory, notifications and reports.\n\nThe conformance test is what makes that true rather than intended. It enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below in both directions: a mounted route this document omits fails the suite, and a documented route the app no longer mounts fails it too — as does a documented status code the handler cannot produce. A parameter is `{name}` in a path template and `:name` in the mounted router, and the test compares the two as the same route.",
+    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\" — and it declares that input: a request body, or, for a filtering `GET`, the query parameters it checks.\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nEvery route the server mounts is described here, and there is no exemption and no partial list: the five clinical modules — appointments with the visit flow and the per-provider calendar records, records with the odontogram, treatment plans and visits, patients, dentists and the availability schedules the booking form reads — sit beside the five operational ones: users, services, inventory, notifications and reports — and the admin test console's three operations under `/api/testing`, which are the only ones that talk to a provider for their own sake.\n\nThe conformance test is what makes that true rather than intended. It enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below in both directions: a mounted route this document omits fails the suite, and a documented route the app no longer mounts fails it too — as does a documented status code the handler cannot produce. A parameter is `{name}` in a path template and `:name` in the mounted router, and the test compares the two as the same route.",
     "license": {
       "name": "ISC"
     }
@@ -67,6 +67,10 @@
     {
       "name": "reports",
       "description": "The admin dashboard's aggregates, over one range of clinic dates."
+    },
+    {
+      "name": "testing",
+      "description": "The admin test console: fire each Integration once and see what the provider did."
     }
   ],
   "paths": {
@@ -3988,6 +3992,223 @@
           }
         }
       }
+    },
+    "/api/testing/probes": {
+      "get": {
+        "operationId": "listProbes",
+        "tags": [
+          "testing"
+        ],
+        "summary": "The probes of the last 15 minutes",
+        "description": "Runs the expiry sweep before answering, then lists every probe fired since 15 minutes ago, newest first. `secondsLeft` counts down to the moment the probe's object is deleted: a 60-second timer in the process, and a sweep at the start of every request under `/api/testing`, whichever comes first. The sweep is the guarantee — it still runs after a redeploy, when every timer the previous process set is gone.\n\nReading this list never touches a provider, and never writes a Provider State or Delivery row: the health report reads those two tables, so a probe cannot make an Integration look broken, or a broken one look healthy.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every probe fired in the window, newest first. An empty array means nothing was fired recently.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Probe"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createProbe",
+        "tags": [
+          "testing"
+        ],
+        "summary": "Fire one probe at one Integration",
+        "description": "Calls that Integration's adapter once, against the real provider, with the credentials configuration gives it, and records what happened. Google Calendar gets an event summarised `Aurora probe — safe to delete` at the next quarter hour, whose description names the admin who fired it; Baikal gets a `.ics` object whose UID derives from the probe id, written with `If-None-Match: *`; Resend gets one message with the subject `Aurora probe` to the address given. `detail` is the identity to go and look for — the event id, the calendar path, or the provider's message id. The object is deleted a minute later, by a timer or by the sweep, or now by `DELETE`.\n\nA provider failure is a successful diagnostic: it answers **200** with `ok: false` and the provider's own reason in `error`, verbatim, because that reason is the answer the operator came for. Only a database failure is a 5xx.\n\nProbes are recorded in `probe_objects`, which the health report does not read: no Provider State row and no Delivery row is written, so `/api/health` reports exactly what real work has done.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The probe was attempted and recorded. `ok` says whether the provider took it; when it did not, `error` carries the provider's reason and nothing was left behind.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeResult"
+                },
+                "example": {
+                  "probeId": 12,
+                  "integration": "baikal",
+                  "ok": true,
+                  "detail": "/dav.php/calendars/aurora/default/aurora-probe-12.ics",
+                  "expiresAt": "2026-12-07 09:31:07+08"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`integration` is missing or is not one of `google`, `baikal` and `resend`, or the probe is for `resend` and `email` is missing or is not an address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That Integration is disabled: nothing is attempted, and the message names the configuration block (`googleCalendar`, `baikal` or `email`) that has to be enabled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/testing/probes/{id}": {
+      "delete": {
+        "operationId": "deleteProbe",
+        "tags": [
+          "testing"
+        ],
+        "summary": "Delete a probe's object now",
+        "description": "Deletes the object the probe left at its provider (calendar probes only; a message that has been sent cannot be unsent, so an email probe is only marked deleted), and records that it is gone. Idempotent: a probe already deleted answers 200 with the same shape, which is what makes the button safe to press twice. If the provider refuses, the answer is still 200 with `ok: false` and the reason, and the row stays undeleted so the timer and the next request's sweep both try again.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `probe_id` to delete the object of.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The object is gone and the probe is marked deleted — or the provider refused, which `ok: false` and `error` report.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeDeleted"
+                },
+                "example": {
+                  "probeId": 12,
+                  "integration": "baikal",
+                  "outcome": "deleted",
+                  "ok": true,
+                  "detail": "/dav.php/calendars/aurora/default/aurora-probe-12.ics"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no probe has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6604,6 +6825,189 @@
                 }
               }
             }
+          }
+        }
+      },
+      "ProbeRequest": {
+        "type": "object",
+        "required": [
+          "integration"
+        ],
+        "properties": {
+          "integration": {
+            "type": "string",
+            "enum": [
+              "google",
+              "baikal",
+              "resend"
+            ],
+            "description": "Which Integration to fire. `google` is Google Calendar, `baikal` is the CalDAV server, `resend` is email."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required for `resend`: the address the probe message is sent to. Ignored for the calendars."
+          }
+        }
+      },
+      "ProbeResult": {
+        "type": "object",
+        "description": "What one probe did. A provider failure is a successful diagnostic, so a refused probe is this same body with `ok: false` and the provider's reason in `error`.",
+        "required": [
+          "probeId",
+          "integration",
+          "ok",
+          "detail",
+          "expiresAt"
+        ],
+        "properties": {
+          "probeId": {
+            "type": "integer",
+            "description": "The probe's id, for `DELETE /api/testing/probes/{id}`."
+          },
+          "integration": {
+            "type": "string",
+            "enum": [
+              "google",
+              "baikal",
+              "resend"
+            ]
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the provider took the probe."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identity to go and look for in the provider: the Google event id, the Baikal calendar path, or the Resend message id. Null when nothing was created."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "When the object is deleted unless the admin deletes it first."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's own reason, verbatim, when `ok` is false."
+          }
+        }
+      },
+      "Probe": {
+        "type": "object",
+        "description": "One recorded probe, as the list reads it. Probes are kept in their own table, which the health report never reads.",
+        "required": [
+          "probeId",
+          "integration",
+          "outcome",
+          "detail",
+          "error",
+          "createdAt",
+          "expiresAt",
+          "secondsLeft"
+        ],
+        "properties": {
+          "probeId": {
+            "type": "integer"
+          },
+          "integration": {
+            "type": "string",
+            "enum": [
+              "google",
+              "baikal",
+              "resend"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "active",
+              "deleted",
+              "failed"
+            ],
+            "description": "`active` while the object exists at the provider, `deleted` once it has been removed (by the timer, the sweep, or an admin), `failed` when the provider refused the probe."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identity to look for: an event id, a calendar path, or a provider message id."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's reason, verbatim, when `outcome` is `failed`."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "When the probe was fired."
+          },
+          "expiresAt": {
+            "type": "string",
+            "description": "When the object is due to go."
+          },
+          "secondsLeft": {
+            "type": "integer",
+            "description": "Seconds until `expiresAt`, never negative."
+          }
+        }
+      },
+      "ProbeDeleted": {
+        "type": "object",
+        "required": [
+          "probeId",
+          "integration",
+          "outcome",
+          "ok",
+          "detail"
+        ],
+        "properties": {
+          "probeId": {
+            "type": "integer"
+          },
+          "integration": {
+            "type": "string",
+            "enum": [
+              "google",
+              "baikal",
+              "resend"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "active",
+              "deleted",
+              "failed"
+            ],
+            "description": "`deleted` once this call removed the object (or it was already removed); `failed` when the provider refused, which leaves the probe due for the sweep."
+          },
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the object is now gone."
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The identity the probe left behind, for the operator to check is gone."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The provider's reason, verbatim, when `ok` is false."
           }
         }
       }

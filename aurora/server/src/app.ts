@@ -15,6 +15,7 @@ import userRoutes from './routes/users.ts';
 import notificationRoutes from './routes/notifications.ts';
 import inventoryRoutes from './routes/inventory.ts';
 import reportRoutes from './routes/reports.ts';
+import testingRoutes from './routes/testing.ts';
 import healthRoutes from './routes/health.ts';
 import openapiRoutes from './routes/openapi.ts';
 
@@ -45,6 +46,7 @@ app.use('/api/users', userRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/reports', reportRoutes);
+app.use('/api/testing', testingRoutes);
 
 // unknown /api/... address
 app.use('/api', (req, res) => {

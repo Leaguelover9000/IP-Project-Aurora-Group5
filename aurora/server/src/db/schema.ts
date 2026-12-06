@@ -46,6 +46,9 @@ export const providerState = pgEnum('provider_state', ['pending', 'created', 'fa
 // What became of one Delivery attempt: `pending` while the send is in flight (so a send that never
 // returns is still visible), `sent` once the provider took it, `failed` with the reason it did not.
 export const deliveryOutcome = pgEnum('delivery_outcome', ['pending', 'sent', 'failed']);
+// What became of one probe object: `active` while it exists at the provider, `deleted` once it was
+// removed (by the admin, the timer, or the expiry sweep), `failed` when the provider refused.
+export const probeOutcome = pgEnum('probe_outcome', ['active', 'deleted', 'failed']);
 
 export const users = pgTable('users', {
   user_id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -260,6 +263,25 @@ export const deliveries = pgTable(
   (t) => [index('idx_deliveries_appointment_kind').on(t.appointment_id, t.kind)],
 );
 
+// The admin test console's record: one row per probe the console fired, so the object it left in a
+// real calendar can be listed, counted down and deleted. It is a table of its own on purpose — the
+// health report reads provider_states and deliveries only, so a probe can neither make an Integration
+// look broken nor look healthy. Nothing outside the test console reads this.
+export const probeObjects = pgTable(
+  'probe_objects',
+  {
+    probe_id: integer().primaryKey().generatedAlwaysAsIdentity(),
+    integration: varchar({ length: 20 }).notNull(), // 'google' | 'baikal' | 'resend'
+    external_identity: text(), // event id | JSON {path, etag} | provider message id
+    outcome: probeOutcome().notNull(),
+    error: text(), // the provider's reason when outcome = 'failed'
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(), // created_at + 60s
+    deleted_at: timestamp({ withTimezone: true, mode: 'string' }), // when the object was removed
+  },
+  (t) => [index('idx_probe_objects_expires_at').on(t.expires_at)],
+);
+
 // Inventory: dental supplies and materials, with every stock change kept in inventory_transactions.
 export const inventoryItems = pgTable('inventory_items', {
   item_id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -294,3 +316,4 @@ export type PlanStatus = (typeof planStatus.enumValues)[number];
 export type Role = (typeof userRole.enumValues)[number];
 export type ProviderState = (typeof providerState.enumValues)[number];
 export type DeliveryOutcome = (typeof deliveryOutcome.enumValues)[number];
+export type ProbeOutcome = (typeof probeOutcome.enumValues)[number];

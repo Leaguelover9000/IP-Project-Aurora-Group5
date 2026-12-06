@@ -55,6 +55,36 @@ export async function removeCalendarEvent(eventId: string): Promise<void> {
   await getCalendar().events.delete({ calendarId: config.googleCalendarId, eventId });
 }
 
+/** One test console probe event: not an appointment, so it carries its own summary and description. */
+export interface ProbeEvent {
+  readonly summary: string;
+  readonly description: string;
+  /** Clinic wall clock, the same shape an appointment is sent in: "2099-06-01T09:00:00". */
+  readonly start: string;
+  readonly end: string;
+}
+
+/**
+ * Inserts the test console's probe event and returns Google's event id. Same client, same calendar and
+ * same clinic time zone as an appointment — only the summary and the description differ, because the
+ * event is about no patient. It throws when Google refuses, exactly as insertCalendarEvent does: the
+ * console reports the reason instead of swallowing it.
+ */
+export async function insertProbeEvent(event: ProbeEvent): Promise<string> {
+  const res = await getCalendar().events.insert({
+    calendarId: config.googleCalendarId,
+    requestBody: {
+      summary: event.summary,
+      description: event.description,
+      start: { dateTime: event.start, timeZone: config.clinicTimezone },
+      end: { dateTime: event.end, timeZone: config.clinicTimezone },
+    },
+  });
+  const eventId = res.data.id;
+  if (!eventId) throw new Error('Google Calendar created an event without returning an id');
+  return eventId;
+}
+
 // Returns the Google event ID, or null if Calendar is off or the call failed.
 // It never throws: a Calendar problem must not break a booking.
 export async function createCalendarEvent(appt: CalendarAppointment): Promise<string | null> {

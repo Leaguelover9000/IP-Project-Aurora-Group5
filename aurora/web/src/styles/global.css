@@ -285,6 +285,11 @@ td.actions .btn + .btn { margin-left: 6px; }
 .badge.Off { background: #eceef4; color: #55607a; }
 .badge.Low { background: var(--err-bg); color: var(--err-text); }
 
+/* ---------- admin test console ---------- */
+.badge.Enabled { background: var(--ok-bg); color: var(--ok-text); }
+.badge.Disabled, .badge.Deleted { background: #eceef4; color: #55607a; }
+.badge.Failing, .badge.Failed { background: var(--err-bg); color: var(--err-text); }
+
 /* ---------- booking page ---------- */
 .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; }
 .slot {

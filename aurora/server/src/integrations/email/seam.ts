@@ -100,6 +100,17 @@ export function useEmailTransport(transport: EmailTransport | null): void {
   activeTransport = transport;
 }
 
+/**
+ * The transport the seam would hand a message to, or null when the Integration is off.
+ *
+ * The test console's probe sends through this rather than building its own from configuration, so a
+ * probe exercises the transport an appointment's email would — including the fake a test injects.
+ * Nothing else outside this module needs it.
+ */
+export function activeEmailTransport(): EmailTransport | null {
+  return activeTransport;
+}
+
 /** One recipient of one call: the account the attempt is charged to, and the address it is sent to. */
 interface DeliveryTarget {
   readonly userId: number;

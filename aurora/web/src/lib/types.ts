@@ -265,3 +265,51 @@ export interface Report {
 export interface Message {
   message: string;
 }
+
+// ---- the admin test console ----
+
+// One Integration's state in the health report: `disabled` means the block is off, `failing` means the
+// last recorded attempt of real work failed. Probes never change either.
+export type IntegrationState = 'disabled' | 'enabled' | 'failing';
+
+export interface HealthReport {
+  status: 'ok' | 'unhealthy';
+  uptimeSeconds: number;
+  database: { reachable: boolean };
+  integrations: Record<'googleCalendar' | 'baikal' | 'email', IntegrationState>;
+}
+
+export type ProbeIntegration = 'google' | 'baikal' | 'resend';
+export type ProbeOutcome = 'active' | 'deleted' | 'failed';
+
+// What one probe did. A provider failure is a successful diagnostic: same shape, `ok: false`, and the
+// provider's own reason in `error`.
+export interface ProbeResult {
+  probeId: number;
+  integration: ProbeIntegration;
+  ok: boolean;
+  detail: string | null; // the identity to look for: event id, calendar path, message id
+  expiresAt: string;
+  error?: string;
+}
+
+// One probe as the list reads it. `secondsLeft` counts down to the automatic delete.
+export interface Probe {
+  probeId: number;
+  integration: ProbeIntegration;
+  outcome: ProbeOutcome;
+  detail: string | null;
+  error: string | null;
+  createdAt: string;
+  expiresAt: string;
+  secondsLeft: number;
+}
+
+export interface ProbeDeleted {
+  probeId: number;
+  integration: ProbeIntegration;
+  outcome: ProbeOutcome;
+  ok: boolean;
+  detail: string | null;
+  error?: string;
+}

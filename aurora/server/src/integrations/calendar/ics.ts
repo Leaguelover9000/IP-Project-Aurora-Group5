@@ -37,6 +37,15 @@ export function eventUid(appointmentId: number): string {
   return `aurora-appointment-${appointmentId}@${UID_DOMAIN}`;
 }
 
+/**
+ * The identity of a test console probe's object. Derived from the probe id for the same reason an
+ * appointment's is derived from its own: a retried write addresses the object it already made instead
+ * of leaving a second one behind for the operator to find.
+ */
+export function probeEventUid(probeId: number): string {
+  return `aurora-probe-${probeId}@${UID_DOMAIN}`;
+}
+
 /** An iCalendar TEXT value: backslash, semicolon and comma escaped, line breaks written as "\n". */
 export function escapeText(value: string): string {
   return value
@@ -163,6 +172,47 @@ export function buildEvent(appointment: AppointmentFacts, options: BuildEventOpt
     `DTEND:${utcStamp(end)}`,
     `SUMMARY:${escapeText(`${appointment.serviceName} - ${appointment.patientName}`)}`,
     `DESCRIPTION:${escapeText(description(appointment))}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+
+  return lines.map(foldLine).join(CRLF) + CRLF;
+}
+
+export interface ProbeEventOptions {
+  /** The probe's id, which is also its UID's only varying part. */
+  readonly probeId: number;
+  /** What the object says it is: an operator reads this line in the real calendar. */
+  readonly summary: string;
+  /** The sentence below it — who fired the probe, and when. */
+  readonly description: string;
+  readonly start: Date;
+  readonly end: Date;
+  /** What DTSTAMP says. Injected so the text stays a pure function of its arguments. */
+  readonly now?: Date;
+}
+
+/**
+ * The calendar object of one probe: a single VEVENT that is not an appointment, with nothing about a
+ * patient in it. It exists only so the operator can open the real calendar and see that the
+ * credentials work, and it is deleted a minute later.
+ *
+ * The same rules as buildEvent apply, for the same reasons: no METHOD (RFC 4791), folded lines, UTC
+ * stamps, and escaped TEXT values.
+ */
+export function buildProbeEvent(options: ProbeEventOptions): string {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    `PRODID:${ICS_PRODID}`,
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:${probeEventUid(options.probeId)}`,
+    `DTSTAMP:${utcStamp(options.now ?? new Date())}`,
+    `DTSTART:${utcStamp(options.start)}`,
+    `DTEND:${utcStamp(options.end)}`,
+    `SUMMARY:${escapeText(options.summary)}`,
+    `DESCRIPTION:${escapeText(options.description)}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];

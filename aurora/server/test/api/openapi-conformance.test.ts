@@ -373,6 +373,20 @@ const PRODUCIBLE_STATUS_CODES: Record<string, readonly number[]> = {
   // reports
   // `from`/`to` are validated (400), the admin guard (403); the aggregates have no other refusal.
   'GET /api/reports': [200, 400, 401, 403],
+
+  // ---- the admin test console ----------------------------------------------------------------
+  //
+  // Three operations that call a provider for their own sake. A provider failure is a successful
+  // diagnostic and comes back as a 200 with `ok: false`, so no 5xx appears here beyond the database
+  // failure every operation can reach (and 500 is not documented anywhere).
+
+  // The expiry sweep, then the last 15 minutes of probes; nothing to validate and no id to get wrong.
+  'GET /api/testing/probes': [200, 401, 403],
+  // The worst week of the whole document: `integration`/`email` validation (400), the admin guard (403),
+  // and the handler's own refusal when that Integration is disabled (409).
+  'POST /api/testing/probes': [200, 400, 401, 403, 409],
+  // `toId`/look-up (404). Idempotent by design, so a probe already deleted is a 200, never a 409.
+  'DELETE /api/testing/probes/{id}': [200, 401, 403, 404],
 };
 
 /** `GET /api/records/{id}` → `GET /api/records/:param`, the same key the document is read into. */

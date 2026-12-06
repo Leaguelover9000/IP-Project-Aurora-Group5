@@ -1,0 +1,14 @@
+---
+import Layout from '../layouts/Layout.astro';
+import AdminTestingPage from '../components/pages/AdminTestingPage.tsx';
+---
+
+<Layout title="Test console">
+  <h1>Test console</h1>
+  <p class="subtitle">
+    Fire each Integration once and see what the provider did — the quickest way to answer "are my
+    credentials right?" without booking an appointment. Probes never touch a real appointment and never
+    change what the health report says.
+  </p>
+  <AdminTestingPage client:only="react" />
+</Layout>
