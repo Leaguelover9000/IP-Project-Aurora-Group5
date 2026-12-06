@@ -51,6 +51,13 @@ export interface Slot {
   status: 'Open' | 'Booked';
 }
 
+// What clearing one day did, from DELETE /schedules?date=...
+export interface DayCleared {
+  date: string;
+  removed: number; // open slots that went
+  kept: number; // booked slots left in place
+}
+
 // A dentist's own slot from GET /schedules/me
 export interface MySlot {
   schedule_id: number;

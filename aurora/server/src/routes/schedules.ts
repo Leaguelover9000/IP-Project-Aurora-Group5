@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { and, asc, eq, gt, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, lt, ne, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { appointments, dentists, schedules, users } from '../db/schema.ts';
 import { auth, me, role } from '../middleware/auth.ts';
@@ -8,6 +8,13 @@ import { httpError, isDate, isFuture, normTime, toId, toMinutes, toTime } from '
 const router = Router();
 
 // GET /api/schedules/me  (dentist) -> my upcoming slots, with the patient if booked
+//
+// A booked slot carries the appointment that holds it, whatever state that visit is in — a slot whose
+// patient has already checked in is still somebody's appointment, and a page that cannot name them
+// leaves a dentist looking at a slot they cannot explain. Only a `Cancelled` appointment is left out:
+// it frees its slot again (the cancel route sets the slot back to `Open`), so one still sitting on a
+// `Booked` slot is stale data and is not that slot's occupant. At most one row can match per slot:
+// booking refuses a slot that is not `Open` (409), so a slot never has two live appointments.
 router.get('/me', auth, role('dentist'), async (req, res) => {
   const rows = await db
     .select({
@@ -25,7 +32,7 @@ router.get('/me', auth, role('dentist'), async (req, res) => {
       appointments,
       and(
         eq(appointments.schedule_id, schedules.schedule_id),
-        inArray(appointments.status, ['Pending', 'Confirmed', 'Done']),
+        ne(appointments.status, 'Cancelled'),
       ),
     )
     .leftJoin(users, eq(users.user_id, appointments.patient_id))
@@ -89,6 +96,36 @@ router.post('/', auth, role('dentist', 'admin'), async (req, res) => {
 
   await db.insert(schedules).values(slots);
   res.status(201).json({ created: slots.length, message: `${slots.length} slot(s) added` });
+});
+
+// DELETE /api/schedules?date=YYYY-MM-DD  (dentist or admin) -> clear one day's availability at once
+// query: { date, dentist_id? (admin only) }
+// Only Open slots go; a booked slot is somebody's appointment, so it is kept and counted, and the way
+// to free it is to cancel that appointment.
+router.delete('/', auth, role('dentist', 'admin'), async (req, res) => {
+  const date = req.query.date;
+  if (!isDate(date)) throw httpError(400, 'Date must look like 2026-11-20');
+
+  const dentistId = me(req).role === 'dentist' ? Number(me(req).dentist_id) : Number(req.query.dentist_id);
+  if (!dentistId) throw httpError(400, 'dentist_id is required');
+
+  const [d] = await db
+    .select({ dentist_id: dentists.dentist_id })
+    .from(dentists)
+    .where(eq(dentists.dentist_id, toId(dentistId, 'Dentist')));
+  if (!d) throw httpError(404, 'Dentist not found');
+
+  const removed = await db
+    .delete(schedules)
+    .where(and(eq(schedules.dentist_id, dentistId), eq(schedules.schedule_date, date), eq(schedules.status, 'Open')))
+    .returning({ schedule_id: schedules.schedule_id });
+  // What is left on that day is exactly the booked slots, so the UI can say why the day did not empty.
+  const kept = await db
+    .select({ schedule_id: schedules.schedule_id })
+    .from(schedules)
+    .where(and(eq(schedules.dentist_id, dentistId), eq(schedules.schedule_date, date), eq(schedules.status, 'Booked')));
+
+  res.json({ date, removed: removed.length, kept: kept.length });
 });
 
 // DELETE /api/schedules/:id  (dentist or admin) -> only if the slot is still Open
