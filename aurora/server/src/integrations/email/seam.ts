@@ -40,7 +40,7 @@ function reason(error: unknown): string {
 /** The transport configuration describes, or null when the Integration is disabled. */
 export function configuredTransport(): EmailTransport | null {
   if (config.integrations.email !== 'enabled') return null;
-  return resendTransport({ apiKey: config.resendApiKey, from: config.emailFrom });
+  return resendTransport({ apiKey: config.resendApiKey, from: config.emailFrom, baseUrl: config.resendBaseUrl });
 }
 
 let activeTransport: EmailTransport | null = configuredTransport();

@@ -4,9 +4,19 @@
 // explicit time bound, because a provider that never answers must not hold a request that has already
 // succeeded in the database. Everything it throws (a refusal, a timeout, a body without an id) ends up
 // as a `failed` Delivery with the reason, never as an error the caller sees.
+import { DEFAULT_RESEND_BASE_URL } from '../../config.ts';
 import type { EmailTransport } from './transport.ts';
 
-export const RESEND_ENDPOINT = 'https://api.resend.com/emails';
+/** Resend's send endpoint, below whatever base address the adapter is pointed at. */
+export const RESEND_EMAILS_PATH = '/emails';
+
+/**
+ * The address one send is posted to. The base is configuration (RESEND_BASE_URL), so a local
+ * end-to-end stack can stand a stub in for Resend and no test has to reach the real API.
+ */
+export function resendEndpoint(baseUrl: string = DEFAULT_RESEND_BASE_URL): string {
+  return `${baseUrl.replace(/\/+$/, '')}${RESEND_EMAILS_PATH}`;
+}
 
 /** How long one send may take before it is treated as failed. */
 export const SEND_TIMEOUT_MS = 5000;
@@ -21,13 +31,14 @@ function reason(error: unknown): string {
 }
 
 /** A transport that posts to Resend as `from`, authenticated with the Integration's API key. */
-export function resendTransport(settings: { apiKey: string; from: string }): EmailTransport {
+export function resendTransport(settings: { apiKey: string; from: string; baseUrl?: string }): EmailTransport {
+  const endpoint = resendEndpoint(settings.baseUrl);
   return {
     name: 'resend',
     async send(message) {
       let response: Response;
       try {
-        response = await fetch(RESEND_ENDPOINT, {
+        response = await fetch(endpoint, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${settings.apiKey}`,

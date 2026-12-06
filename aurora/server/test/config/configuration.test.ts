@@ -42,6 +42,7 @@ const VARIABLES = {
     'BAIKAL_CALENDAR_PATH',
   ],
   email: ['RESEND_API_KEY', 'EMAIL_FROM'],
+  emailEndpoint: ['RESEND_BASE_URL'],
   reminder: ['REMINDER_INTERVAL_MINUTES', 'REMINDER_LOOKAHEAD_HOURS'],
 };
 
@@ -70,6 +71,7 @@ test('a minimal development environment starts on the documented defaults', () =
   assert.equal(config.databaseUrl, 'postgres://aurora@localhost:5432/aurora');
   assert.equal(config.clinicTimezone, 'Asia/Manila');
   assert.equal(config.emailFrom, 'no-reply@ranio.xyz');
+  assert.equal(config.resendBaseUrl, 'https://api.resend.com');
   assert.equal(config.reminderIntervalMinutes, 15);
   assert.equal(config.reminderLookaheadHours, 24);
   assert.equal(config.publicOrigin, '');
@@ -108,6 +110,24 @@ test('a complete block reports its Integration as enabled', () => {
   assert.deepEqual(email.integrations, { googleCalendar: 'disabled', baikal: 'disabled', email: 'enabled' });
   assert.equal(email.resendApiKey, 're_test_key_do_not_log');
   assert.equal(email.emailFrom, 'reception@clinic.example');
+});
+
+test('the email endpoint defaults to Resend, and an override is accepted only where the key is safe', () => {
+  // Not set: Resend's own address. This is the normal deployment, so it must not count as a partial
+  // email block, and it must not turn a complete one into a refusal.
+  assert.equal(loadConfig({ ...DEVELOPMENT, ...EMAIL }).resendBaseUrl, 'https://api.resend.com');
+  assert.equal(loadConfig({ ...DEVELOPMENT, ...EMAIL }).integrations.email, 'enabled');
+
+  // A local stack's stub: plaintext to the same machine, where the key is not on a network.
+  const local = loadConfig({ ...DEVELOPMENT, ...EMAIL, RESEND_BASE_URL: 'http://127.0.0.1:4010/' });
+  assert.equal(local.resendBaseUrl, 'http://127.0.0.1:4010');
+  assert.deepEqual(local.integrations.email, 'enabled');
+  assert.equal(loadConfig({ ...DEVELOPMENT, ...EMAIL, RESEND_BASE_URL: 'https://mail.example' }).resendBaseUrl, 'https://mail.example');
+  assert.equal(loadConfig({ ...DEVELOPMENT, ...EMAIL, RESEND_BASE_URL: 'http://localhost:4010' }).resendBaseUrl, 'http://localhost:4010');
+
+  // The key travels in the header, so anywhere but loopback must be https.
+  assert.match(refusal({ ...DEVELOPMENT, ...EMAIL, RESEND_BASE_URL: 'http://mail.example' }).message, /RESEND_BASE_URL/);
+  assert.match(refusal({ ...DEVELOPMENT, ...EMAIL, RESEND_BASE_URL: 'mail.example' }).message, /RESEND_BASE_URL/);
 });
 
 test('a half-configured email Integration is refused, naming the field that is missing', () => {
@@ -299,6 +319,7 @@ test('the loader declares exactly the block contract the template documents', ()
   assert.deepEqual(CONFIG_GROUPS.googleCalendar, VARIABLES.calendar.slice(0, 2));
   assert.deepEqual(CONFIG_GROUPS.baikal, VARIABLES.calendar.slice(2));
   assert.deepEqual(CONFIG_GROUPS.email, VARIABLES.email);
+  assert.deepEqual(CONFIG_GROUPS.emailEndpoint, VARIABLES.emailEndpoint);
   assert.deepEqual(CONFIG_GROUPS.reminder, VARIABLES.reminder);
   assert.deepEqual([...INTEGRATION_NAMES], ['googleCalendar', 'baikal', 'email']);
 });
@@ -310,7 +331,7 @@ test('.env.example documents every variable once, in labelled blocks, and keeps 
     .map((line) => /^([A-Z][A-Z0-9_]*)=/.exec(line)?.[1])
     .filter((name): name is string => Boolean(name));
 
-  const expected = [...VARIABLES.core, ...VARIABLES.calendar, ...VARIABLES.email, ...VARIABLES.reminder].sort();
+  const expected = [...VARIABLES.core, ...VARIABLES.calendar, ...VARIABLES.email, ...VARIABLES.emailEndpoint, ...VARIABLES.reminder].sort();
   assert.deepEqual([...documented].sort(), expected, 'the template should list each variable exactly once and nothing else');
 
   // A one-line comment above every variable states its effect.

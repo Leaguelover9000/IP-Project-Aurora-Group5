@@ -13,5 +13,7 @@
     "erasableSyntaxOnly": true,
     "skipLibCheck": true
   },
-  "include": ["src", "test", "drizzle.config.ts"]
+  // "e2e" is type-checked but never run by "npm test": the unit suite stays browser- and
+  // container-free, and the end-to-end flows are a command of their own ("npm run test:e2e").
+  "include": ["src", "test", "e2e", "drizzle.config.ts"]
 }

@@ -16,6 +16,7 @@
     "start": "npm run start -w server",
     "check": "npm run check --workspaces",
     "test": "npm run test -w server",
+    "test:e2e": "npm run test:e2e -w server",
     "db:generate": "npm run db:generate -w server",
     "db:migrate": "npm run db:migrate -w server",
     "db:seed": "npm run db:seed -w server",
