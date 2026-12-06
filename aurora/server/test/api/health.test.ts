@@ -8,6 +8,11 @@
 // value at all: the secrets below are set before the app's modules load, so the leak test is looking
 // for the strings a careless implementation would actually print.
 //
+// The rule under test is that the state is the newest attempt of any kind, so the fixtures write the
+// three tables an attempt can land in — provider_states, deliveries and probe_objects — and order them
+// by backdating, not by the clock. A probe is an attempt: it is the one an operator makes exactly when
+// they are asking whether a configuration works.
+//
 // Why this file does its own database setup instead of calling useTestApi(): the shared harness blanks
 // every optional Integration, and this file needs Email *enabled* to show that an Integration can be
 // on and failing. So it takes the throwaway database the harness creates, migrates it with the real
@@ -82,21 +87,42 @@ async function health() {
   return { res, body: res.body as HealthBody };
 }
 
-/** A recorded calendar attempt for one appointment, written the way the calendar seam writes it. */
-async function recordProviderState(appointmentId: number, provider: string, state: string) {
+/** A recorded calendar attempt, written the way the calendar seam writes it: the row moves on a retry. */
+async function recordProviderState(appointmentId: number, provider: string, state: string, secondsAgo = 0) {
   await api.query(
-    `INSERT INTO provider_states (appointment_id, provider, state, last_error)
-     VALUES ($1, $2, $3, $4)
-     ON CONFLICT (appointment_id, provider) DO UPDATE SET state = EXCLUDED.state`,
-    [appointmentId, provider, state, state === 'failed' ? 'the provider refused the connection' : null],
+    `INSERT INTO provider_states (appointment_id, provider, state, last_error, updated_at)
+     VALUES ($1, $2, $3, $4, now() - make_interval(secs => $5::double precision))
+     ON CONFLICT (appointment_id, provider)
+     DO UPDATE SET state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`,
+    [appointmentId, provider, state, state === 'failed' ? 'the provider refused the connection' : null, secondsAgo],
   );
 }
 
 /** A recorded email attempt, written the way the email seam writes it: one row per attempt. */
-async function recordDelivery(kind: string, outcome: string) {
+async function recordDelivery(kind: string, outcome: string, secondsAgo = 0) {
   await api.query(
-    `INSERT INTO deliveries (recipient, kind, outcome, failure_reason) VALUES ('pia@example.com', $1, $2, $3)`,
-    [kind, outcome, outcome === 'failed' ? 'the provider refused the message' : null],
+    `INSERT INTO deliveries (recipient, kind, outcome, failure_reason, created_at)
+     VALUES ('pia@example.com', $1, $2, $3, now() - make_interval(secs => $4::double precision))`,
+    [kind, outcome, outcome === 'failed' ? 'the provider refused the message' : null, secondsAgo],
+  );
+}
+
+/**
+ * A recorded probe, written the way the admin test console writes it: one row per probe, in
+ * probe_objects, with the object still due to be deleted a minute after it was made.
+ */
+async function recordProbe(integration: string, outcome: string, secondsAgo = 0) {
+  await api.query(
+    `INSERT INTO probe_objects (integration, external_identity, outcome, error, created_at, expires_at)
+     VALUES ($1, $2, $3, $4, now() - make_interval(secs => $5::double precision),
+             now() - make_interval(secs => $5::double precision) + interval '60 seconds')`,
+    [
+      integration,
+      outcome === 'failed' ? null : `probe-identity-${integration}-${outcome}`,
+      outcome,
+      outcome === 'failed' ? 'the provider refused the probe' : null,
+      secondsAgo,
+    ],
   );
 }
 
@@ -135,48 +161,165 @@ test('the endpoint is reachable without a token, unlike the rest of the API', as
   assert.equal((await api.request.get('/api/notifications')).status, 401);
 });
 
-test('a calendar Integration whose last recorded attempt failed is reported as failing', async () => {
-  const appointmentId = await seedAppointment(api, clinic);
-  await recordProviderState(appointmentId, 'baikal', 'failed');
+test('a calendar Integration reports its last attempt, not any past failure', async () => {
+  const failedAppointment = await seedAppointment(api, clinic);
+  await recordProviderState(failedAppointment, 'baikal', 'failed');
 
-  const { res, body } = await health();
-  assert.equal(res.status, 200, 'a failing calendar is not an unhealthy process');
-  assert.equal(body.status, 'ok');
-  assert.deepEqual(body.integrations, {
-    googleCalendar: 'disabled',
-    baikal: 'failing',
-    email: 'enabled',
-  });
+  const first = await health();
+  assert.equal(first.res.status, 200, 'a failing calendar is not an unhealthy process');
+  assert.equal(first.body.status, 'ok');
+  assert.equal(first.body.integrations.baikal, 'failing');
 
-  // The evidence is per appointment: the row moves when the command is retried, so a retry that
-  // succeeded clears the failure and the state follows the rows rather than a memory of the outage.
-  await recordProviderState(appointmentId, 'baikal', 'created');
+  // A later attempt, for a different appointment, succeeded. The old failure is history — not a state
+  // — so the Integration is enabled again without anyone resetting a flag.
+  const laterAppointment = await seedAppointment(api, clinic);
+  await recordProviderState(laterAppointment, 'baikal', 'created');
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+
+  // The evidence is still stored: the state cleared by being read, not by being deleted.
+  const failedRows = await api.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM provider_states WHERE provider = 'baikal' AND state = 'failed'`,
+  );
+  assert.equal(failedRows.rows[0].n, 1, 'the failed attempt is still on record');
+
+  // And a failure that is the newest attempt is reported: the rule reads the last row, either way.
+  await recordProviderState(failedAppointment, 'baikal', 'failed');
+  assert.equal((await health()).body.integrations.baikal, 'failing');
+
+  // A retry moves the row it is retrying, so retrying the newest failure in place clears it too.
+  await recordProviderState(failedAppointment, 'baikal', 'deleted');
   assert.equal((await health()).body.integrations.baikal, 'enabled');
 });
 
-test('an email Integration whose last attempt failed is reported as failing', async () => {
-  await recordDelivery('booking-confirmation', 'failed');
-
-  const { body } = await health();
-  assert.equal(body.integrations.email, 'failing');
-
-  // One row per attempt, so the next attempt for that kind is what clears it.
-  await recordDelivery('booking-confirmation', 'sent');
-  assert.equal((await health()).body.integrations.email, 'enabled');
-
-  // A failure for another kind is still a failure: that message was never delivered.
+test('an email Integration reports its last attempt, not any past failure', async () => {
   await recordDelivery('reminder', 'failed');
   assert.equal((await health()).body.integrations.email, 'failing');
 
-  await recordDelivery('reminder', 'sent');
+  // One row per attempt and rows are never rewritten, so the newest row is the last attempt: the very
+  // next message that gets through clears the state.
+  await recordDelivery('booking-confirmation', 'sent');
+  assert.equal((await health()).body.integrations.email, 'enabled');
+
+  await recordDelivery('booking-confirmation', 'failed');
+  assert.equal((await health()).body.integrations.email, 'failing');
+
+  await recordDelivery('booking-confirmation', 'sent');
+  assert.equal((await health()).body.integrations.email, 'enabled');
+});
+
+// The rows the deployed database actually held when the admin test console read as "failing" after a
+// probe that had succeeded: a reminder Resend refused (422, invalid `to` field) and which is never
+// retried — reminders are claimed at most once — after two booking confirmations that were sent.
+
+/** The measured case's evidence check: how many failed reminder rows are stored. */
+async function failedReminders() {
+  const { rows } = await api.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM deliveries WHERE kind = 'reminder' AND outcome = 'failed'`,
+  );
+  return rows[0].n;
+}
+
+test('the measured case: an old failed reminder does not pin email to failing', async () => {
+  const remindersBefore = await failedReminders();
+  await recordDelivery('reminder', 'failed');
+  await recordDelivery('booking-confirmation', 'sent');
+  await recordDelivery('booking-confirmation', 'sent');
+
+  const { res, body } = await health();
+  assert.equal(res.status, 200);
+  assert.equal(body.integrations.email, 'enabled');
+
+  // The failed reminder is still on record: the state cleared by being read, not by being deleted.
+  assert.equal(await failedReminders(), remindersBefore + 1);
+});
+
+// ---- a probe is an attempt, and the newest attempt is what the state says ------------------------
+//
+// Measured on a deployed instance: a booking failed at 17:48:37 because the CalDAV path was wrong, the
+// operator fixed the path and fired a probe which succeeded at 17:52:48, and the console still said
+// `failing` — because a probe writes probe_objects and health was only reading provider_states and
+// deliveries. A probe IS an attempt: it is the attempt an operator makes precisely when they are
+// asking whether a configuration works.
+
+/**
+ * Clears the three evidence tables. The tests below are about the two rows each of them writes, so they
+ * start from none: every earlier test in this file leaves attempts behind, and those are newer than the
+ * ones a test backdates to place below its own.
+ */
+async function forgetAttempts() {
+  await api.query('TRUNCATE provider_states, deliveries, probe_objects');
+}
+
+/** How many failed rows one provider has stored: the state clears by being read, not by deleting. */
+async function failedProviderStates(provider: string) {
+  const { rows } = await api.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM provider_states WHERE provider = $1 AND state = 'failed'`,
+    [provider],
+  );
+  return rows[0].n;
+}
+
+test('a successful probe after a failed booking makes the calendar enabled', async () => {
+  await forgetAttempts();
+  const appointmentId = await seedAppointment(api, clinic);
+  await recordProviderState(appointmentId, 'baikal', 'failed', 240); // the booking, four minutes ago
+  assert.equal((await health()).body.integrations.baikal, 'failing');
+
+  await recordProbe('baikal', 'deleted', 60); // the probe, a minute ago: the newest attempt of all
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+
+  // A probe still holding its object is just as successful as one that has been cleaned up.
+  await recordProbe('baikal', 'active', 30);
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+
+  // The failed booking is still on record: the state cleared by being read, never by being deleted.
+  assert.equal(await failedProviderStates('baikal'), 1, 'the failed attempt is still on record');
+});
+
+test('a failed probe is reported the moment it is fired, and cleared by the next success', async () => {
+  await forgetAttempts();
+  const appointmentId = await seedAppointment(api, clinic);
+  await recordProviderState(appointmentId, 'baikal', 'created', 240);
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+
+  // Wrong credentials are only discovered by trying them: the failed probe is now the newest attempt.
+  await recordProbe('baikal', 'failed', 60);
+  assert.equal((await health()).body.integrations.baikal, 'failing');
+
+  // A probe that succeeds a minute later is the newest attempt of any kind, and clears it.
+  await recordProbe('baikal', 'deleted', 30);
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+
+  // As does a booking that gets through: the rule is the newest attempt, not the newest probe.
+  await recordProbe('baikal', 'failed', 20);
+  assert.equal((await health()).body.integrations.baikal, 'failing');
+  await recordProviderState(appointmentId, 'baikal', 'created', 0);
+  assert.equal((await health()).body.integrations.baikal, 'enabled');
+});
+
+test('an email probe is an attempt at the email Integration, and the newest one counts', async () => {
+  await forgetAttempts();
+  await recordDelivery('booking-confirmation', 'failed', 240);
+  assert.equal((await health()).body.integrations.email, 'failing');
+
+  await recordProbe('resend', 'deleted', 60); // a successful probe clears the failed message
+  assert.equal((await health()).body.integrations.email, 'enabled');
+
+  await recordProbe('resend', 'failed', 30); // a broken key shows up the moment it is tested
+  assert.equal((await health()).body.integrations.email, 'failing');
+
+  // A message that gets through afterwards is the newest attempt of all, and clears it again.
+  await recordDelivery('booking-confirmation', 'sent', 0);
   assert.equal((await health()).body.integrations.email, 'enabled');
 });
 
 test('a disabled Integration is disabled even when its provider name has failed rows', async () => {
   const appointmentId = await seedAppointment(api, clinic);
   // Google Calendar is configured off in this file, so nothing is attempted against it — a leftover
-  // failure from a previous configuration must not turn it into "failing".
+  // failure from a previous configuration must not turn it into "failing", and neither must a probe
+  // fired at it while it was on.
   await recordProviderState(appointmentId, 'google', 'failed');
+  await recordProbe('google', 'failed');
 
   const { body } = await health();
   assert.equal(body.integrations.googleCalendar, 'disabled');

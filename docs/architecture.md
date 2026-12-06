@@ -69,8 +69,12 @@ boundary.
 **The public endpoints.** `/api/health` and the API's own description (`/api/openapi.json`, `/api/docs`) are
 mounted before the guarded routes, because a platform healthcheck and a client author have no account. Health
 answers with booleans and states only: whether the database answers, and per Integration `disabled`, `enabled`
-or `failing` — `failing` read from the records the failed attempts themselves wrote, so it clears when a retry
-succeeds and never leaks a credential.
+or `failing` — `failing` read from the **last** attempt anyone made at that Integration, counting the real
+work's own record (the Provider State row with the greatest `updated_at` for a calendar, the newest Delivery
+row for email) and a probe from the admin test console, which is the attempt an operator makes when they are
+testing a configuration. Last attempt is meant literally: one failure that later work succeeded past is history
+rather than a state, so the state clears on the next success of any kind without anyone resetting a flag, and no
+value is ever reported.
 
 **PostgreSQL.** All state is here, through Drizzle ORM: accounts and roles, dentists and their slots,
 appointments with their status, the record tables (`patient_records`, `tooth_findings`, `treatment_plans`,

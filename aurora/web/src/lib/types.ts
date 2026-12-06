@@ -276,7 +276,7 @@ export interface Message {
 // ---- the admin test console ----
 
 // One Integration's state in the health report: `disabled` means the block is off, `failing` means the
-// last recorded attempt of real work failed. Probes never change either.
+// last attempt at it failed — real work or a probe, whichever is newest.
 export type IntegrationState = 'disabled' | 'enabled' | 'failing';
 
 export interface HealthReport {
