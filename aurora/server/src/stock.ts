@@ -44,6 +44,13 @@ export async function changeStock(
 // Call after the transaction is saved, with what changeStock returned.
 export async function warnLowStock(low: ({ name: string; quantity: number; unit: string } | null)[]) {
   for (const item of low) {
-    if (item) await notifyRole(['admin'], `Low stock: ${item.name} is down to ${item.quantity} ${item.unit}. Please restock.`, '/inventory');
+    if (item) {
+      await notifyRole(
+        ['admin'],
+        `Low stock: ${item.name} is down to ${item.quantity} ${item.unit}. Please restock.`,
+        '/inventory',
+        { kind: 'low-stock' },
+      );
+    }
   }
 }

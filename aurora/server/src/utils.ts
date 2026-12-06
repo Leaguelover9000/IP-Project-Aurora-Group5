@@ -48,6 +48,28 @@ export const toMinutes = (t: string) => {
 export const toTime = (min: number) =>
   `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}:00`;
 
+// "09:00:00" -> "9:00 AM", "13:30:00" -> "1:30 PM": the way the clinic says a time out loud. Used by the
+// in-app messages and by the email bodies, so the two channels cannot word the same appointment
+// differently.
+export function toClock(t: string) {
+  const [h, m] = t.split(':').map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h >= 12 ? 'PM' : 'AM'}`;
+}
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+// "2099-06-01" -> "Monday, 1 June 2099". A stored date is already a clinic calendar date, so this is
+// pure arithmetic on its parts: no zone conversion, and no dependence on the host's locale.
+export function longDate(date: string) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return date;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (month < 1 || month > 12 || day < 1 || day > 31) return date;
+  const weekday = WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];
+  return `${weekday}, ${day} ${MONTHS[month - 1]} ${year}`;
+}
+
 // The clinic's wall clock, not the host machine's. The database session is set to the clinic time
 // zone (db/index.ts), so "today" and "is this slot in the past" have to be worked out in that same
 // zone here, or a UTC server would shift every appointment by the difference.
