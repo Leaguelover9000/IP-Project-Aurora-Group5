@@ -6,15 +6,15 @@ import { alias } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.ts';
 import { appointments, dentists, inventoryItems, schedules, services, treatmentPlanItems, treatmentPlans, users } from '../db/schema.ts';
 import { auth, role } from '../middleware/auth.ts';
-import { httpError, isDate } from '../utils.ts';
+import { clinicToday, httpError, isDate } from '../utils.ts';
 
 const router = Router();
 const doctor = alias(users, 'du');
 
 // GET /api/reports?from=YYYY-MM-DD&to=YYYY-MM-DD  (default: the last 30 days up to today)
 router.get('/', auth, role('admin'), async (req, res) => {
-  const today = new Date().toLocaleDateString('en-CA');
-  const monthAgo = new Date(Date.now() - 29 * 86400000).toLocaleDateString('en-CA');
+  const today = clinicToday();
+  const monthAgo = clinicToday(new Date(Date.now() - 29 * 86400000));
   const from = req.query.from ? String(req.query.from) : monthAgo;
   const to = req.query.to ? String(req.query.to) : today;
   if (!isDate(from) || !isDate(to)) throw httpError(400, 'Dates must look like 2026-11-20');

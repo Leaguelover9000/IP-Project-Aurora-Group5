@@ -22,11 +22,17 @@ import {
   users,
   type Role,
 } from './schema.ts';
-import { toTime } from '../utils.ts';
+import { clinicToday, toTime } from '../utils.ts';
+
+// Every date below is a clinic day, not a host day: it is built from the clinic's today at noon UTC,
+// so adding days cannot cross a host midnight or a daylight-saving boundary.
+function clinicDay(offset: number) {
+  const [year, month, day] = clinicToday().split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, day + offset, 12));
+}
 
 function ymd(date: Date) {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
+  return date.toISOString().slice(0, 10);
 }
 
 async function main() {
@@ -89,9 +95,8 @@ async function main() {
   // ---- sample schedule: next 14 days, weekdays, 9-12 and 1-4 (30-minute slots) ----
   const rows: (typeof schedules.$inferInsert)[] = [];
   for (let day = 1; day <= 14; day++) {
-    const d = new Date();
-    d.setDate(d.getDate() + day);
-    if (d.getDay() === 0 || d.getDay() === 6) continue; // skip Sat/Sun
+    const d = clinicDay(day);
+    if (d.getUTCDay() === 0 || d.getUTCDay() === 6) continue; // skip Sat/Sun
     const date = ymd(d);
     for (const dentistId of dentistIds) {
       for (const [from, to] of [[9, 12], [13, 16]]) {
@@ -104,11 +109,7 @@ async function main() {
   await db.insert(schedules).values(rows);
 
   // ---- sample clinic history ----
-  const daysAgo = (n: number) => {
-    const d = new Date();
-    d.setDate(d.getDate() - n);
-    return d;
-  };
+  const daysAgo = (n: number) => clinicDay(-n);
   const santos = dentistIds[0];
   const [consultation, cleaning, extraction, filling] = serviceIds.map((s) => s.service_id);
   const santosUser = (await db.select({ user_id: dentists.user_id }).from(dentists).where(sql`${dentists.dentist_id} = ${santos}`))[0].user_id;
