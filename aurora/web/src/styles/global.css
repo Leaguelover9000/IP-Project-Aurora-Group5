@@ -406,6 +406,9 @@ tr.row-selected td { background: var(--primary-light); }
 .card-head h2 { margin: 0; }
 .record-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 14px; }
 .record-head h2 { font-size: 22px; margin: 0 0 6px; }
+/* one card for the patient: identity and actions in its head, the alerts straight under it, then the details */
+.record-details-head { margin: 22px 0 14px; padding-top: 18px; border-top: 1px solid var(--border); }
+.record-info { margin-bottom: 10px; }
 .allergy-alert {
   flex-basis: 100%; background: var(--err-bg); color: var(--err-text);
   padding: 12px 16px; border-radius: var(--r-control); font-size: 14px;
@@ -439,6 +442,25 @@ form > .form-step:first-child { margin-top: 0; padding-top: 0; border-top: none;
 .plan-table td, .plan-table th { padding: 10px 14px; }
 .total-row td { font-weight: 800; border-top: 2px solid var(--border); }
 .plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 8px; }
+
+/* recording a visit: the stepper, then one step at a time, with the reason it cannot go on */
+.stepper { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0 0 14px; padding: 0; }
+.stepper li {
+  display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700;
+  color: var(--muted); background: var(--field); border-radius: var(--r-pill); padding: 6px 14px 6px 8px;
+}
+.stepper li.current { background: var(--primary); color: #fff; }
+.stepper li.done { color: var(--primary); }
+.stepper .step-no {
+  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: none;
+  border-radius: 50%; background: #fff; color: var(--muted); font-size: 11.5px;
+}
+.stepper li.current .step-no { background: rgba(255, 255, 255, .24); color: #fff; }
+.stepper li.done .step-no { background: var(--primary-light); color: var(--primary); }
+.wizard-intro { margin: 0 0 18px; }
+.wizard-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
+.step-reason { font-size: 13px; font-weight: 700; color: var(--err-text); }
+.review { margin-bottom: 0; }
 
 /* odontogram */
 .seg { display: inline-flex; background: var(--field); padding: 4px; border-radius: 12px; gap: 2px; }
@@ -519,6 +541,7 @@ body:has(.login-wrap) {
   transition: background-color .15s, color .15s;
 }
 .tabs button.active { background: #fff; color: var(--primary); box-shadow: 0 1px 4px rgba(19, 26, 46, .14); }
+.tabs .tab-count { font-weight: 600; color: inherit; opacity: .75; }
 
 .login-wrap .demo {
   font-size: 13px; color: rgba(255, 255, 255, .72);

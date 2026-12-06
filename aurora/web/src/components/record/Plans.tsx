@@ -47,8 +47,8 @@ export default function Plans({ patientId, plans }: { patientId: number; plans: 
 
   const bookHref = user.role === 'patient' ? '/book' : `/book?patient=${patientId}`;
 
-  // No router here. The visit form lives further down this same page, so we ask Visits to open it and
-  // Visits scrolls to it and puts the cursor in the first field (see the listener there).
+  // No router here. The wizard lives in the visits tab, which this card does not own, so we ask the record
+  // page to open it there (see the listener in RecordPage.tsx).
   function openVisitForm() {
     document.dispatchEvent(new CustomEvent(OPEN_VISIT_FORM_EVENT));
   }
