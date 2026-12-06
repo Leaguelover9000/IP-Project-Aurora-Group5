@@ -4,7 +4,7 @@
     "title": "Aurora API",
     "version": "2.0.0",
     "summary": "The dental clinic's HTTP API, described by hand and kept true by a conformance test.",
-    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\" — and it declares that input: a request body, or, for a filtering `GET`, the query parameters it checks.\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nThe clinical half of the API is described here: appointments with the visit flow and the per-provider calendar records, records with the odontogram, treatment plans and visits, patients, dentists and the availability schedules the booking form reads.\n\nThe five operational modules are not described here yet: users, services, inventory, notifications and reports. The list lives in `src/openapi/undocumented.ts`, one entry per module with its mount prefix and route count, and the conformance test reads it. The test enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below — a parameter is `{name}` in a path template and `:name` in the mounted router, and the test compares the two as the same route. A mounted route outside that list must be documented, and a documented route must still be mounted — the test fails in both directions, and also fails when an entry no longer earns its place. Ticket 15 empties that list; this section then goes away with it.",
+    "description": "Aurora is a single clinic's appointment and record system. This document is the authored contract for the `/api` surface: it is served, not generated, because the route handlers validate their own bodies by hand.\n\n## Where the artifacts are\n\n* `GET /api/openapi.json` — this document, machine-readable.\n* `GET /api/docs` — an interactive reference that renders this document against the running instance.\n\nBoth are public and require no token.\n\n## Authentication and roles\n\nOne scheme: a bearer JWT in the `Authorization: Bearer <token>` header, obtained from `POST /api/auth/login`. It is signed HS256 with the server's `JWT_SECRET` and expires after 8 hours; there is no refresh and no revocation, so signing out is discarding the token. Only that header is read — no cookies, no query parameter.\n\nEvery operation states both `security` and the non-standard `x-required-roles` extension, because OpenAPI has no way to express \"which role\". `security: []` plus `x-required-roles: []` means public; `security: [{\"bearerAuth\": []}]` plus a list of roles means a valid token whose role is in that list. The five roles are `patient`, `dentist`, `admin`, `receptionist` and `assistant`; `auth` without a role restriction is written out as all five. A missing or expired token is `401`; a valid token with the wrong role is `403`.\n\n## Status codes: what is documented, and what deliberately is not\n\nEvery failure body in the API is `{ \"error\": \"<sentence>\" }` — one key, no error code, no details. Success bodies are the shapes described per operation.\n\nThree framework-level outcomes are reachable on many or all operations and are **not** part of any operation's contract, so they are not listed as responses here:\n\n* **`500`** — the error handler's fallback. Every handler can reach it through an unexpected error, so listing it per operation would add no information and would read as a promise that the operation fails. It is not documented anywhere.\n* **`400` with `{\"error\":\"Invalid JSON\"}`** — produced by the JSON body parser before any handler runs, for a request whose body is not valid JSON. A `400` documented on an operation therefore always means the handler validated the input it was given, never \"the body was malformed\" — and it declares that input: a request body, or, for a filtering `GET`, the query parameters it checks.\n* **`405`** — the API never emits it. A path that exists with a different method falls through to the same catch-all `404` as an unknown path (`{\"error\":\"API route not found\"}`); only `404` is documented for that case.\n\n`409` is also produced globally for database constraint violations (a duplicate email on registration, a row still referenced elsewhere), and appears per operation only where a client can trigger it.\n\n## Coverage\n\nEvery route the server mounts is described here, and there is no exemption and no partial list: the five clinical modules — appointments with the visit flow and the per-provider calendar records, records with the odontogram, treatment plans and visits, patients, dentists and the availability schedules the booking form reads — sit beside the five operational ones: users, services, inventory, notifications and reports.\n\nThe conformance test is what makes that true rather than intended. It enumerates what is actually mounted through Express 5's `app.router.listRoutes()`, expanding each mount prefix into a full path and ignoring the implicit `HEAD` that Express adds to every `GET`, then compares method and path with the `paths` below in both directions: a mounted route this document omits fails the suite, and a documented route the app no longer mounts fails it too — as does a documented status code the handler cannot produce. A parameter is `{name}` in a path template and `:name` in the mounted router, and the test compares the two as the same route.",
     "license": {
       "name": "ISC"
     }
@@ -47,6 +47,26 @@
     {
       "name": "records",
       "description": "The electronic record: profile and history, the odontogram, treatment plans and visits."
+    },
+    {
+      "name": "users",
+      "description": "Staff accounts an admin manages: roles, switching an account off, passwords."
+    },
+    {
+      "name": "services",
+      "description": "The service catalogue: what the clinic offers, for how long, at what price."
+    },
+    {
+      "name": "inventory",
+      "description": "Supplies and materials, the stock ledger, and the adjustments that move stock."
+    },
+    {
+      "name": "notifications",
+      "description": "The in-app notification inbox: the bell in the menu, read by its owner."
+    },
+    {
+      "name": "reports",
+      "description": "The admin dashboard's aggregates, over one range of clinic dates."
     }
   ],
   "paths": {
@@ -2666,6 +2686,1230 @@
           }
         }
       }
+    },
+    "/api/users": {
+      "get": {
+        "operationId": "listUsers",
+        "tags": [
+          "users"
+        ],
+        "summary": "Every account, staff and patient",
+        "description": "The full account list the Users page shows, ordered by role and then by name. Dentists appear here even though they cannot be created here: the list is an admin's view of who can sign in, not only of who can be added on this page. The password hash is never selected, so no row carries one.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every account, role by role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserAccount"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createUser",
+        "tags": [
+          "users"
+        ],
+        "summary": "Create a staff account",
+        "description": "Creates a non-dentist account: `role` must be one of `admin`, `receptionist`, `assistant` or `patient`. A dentist needs a dentist profile as well, so a dentist account is created through `POST /api/dentists` instead and is refused here. The name, the email address, the password and the role are all validated (400); an address that already has an account is a 409.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new account, and a sentence for the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank, the email is not an email address, the password is shorter than six characters, or the role is not `admin`, `receptionist`, `assistant` or `patient`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That email address is already registered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{id}": {
+      "patch": {
+        "operationId": "updateUser",
+        "tags": [
+          "users"
+        ],
+        "summary": "Change a role, switch an account on or off, or set a password",
+        "description": "Three optional changes and any one of them is enough; a request that carries none of them is a 400. Only the fields that were sent are written, so an admin sending `active` alone leaves the role and the password untouched.\n\nTwo of these edits are refused with a 409 rather than a 403, because they are rules about the clinic rather than about the caller's role: an admin may not change their own role or switch off their own account — the lock-out that would follow is not recoverable from inside the system — and a dentist account's role can be changed in neither direction here, because a dentist is a profile as well as an account and lives on the Dentists page. `active` is read as `=== true`: any other value switches the account off, and a switched-off account can no longer log in. Sending a password that is shorter than six characters is a 400.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `user_id` to change.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A new password is shorter than six characters, a new role is not one of `admin`, `receptionist`, `assistant`, `patient`, or the request carried nothing to change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no account has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The change is refused by a rule: it is the caller's own role or own account being changed, or the account is a dentist's and the role may not be changed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/services": {
+      "get": {
+        "operationId": "listServices",
+        "tags": [
+          "services"
+        ],
+        "summary": "The whole service catalogue",
+        "description": "Every service, by name, with the duration a booking needs and the price the clinic charges. Any signed-in role may read it: the booking form shows the list to a patient, and the plan editor reads the price to copy into a plan item.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every service, by name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Service"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createService",
+        "tags": [
+          "services"
+        ],
+        "summary": "Add a service to the catalogue",
+        "description": "The name, the duration and the price are validated together (400). Admin only, because this list is what every booking's length and every plan item's price come from.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new service, and a sentence for the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank, the duration is not a whole number of minutes from 5 to 480, or the price is not a number from 0 up to 1,000,000.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/services/{id}": {
+      "put": {
+        "operationId": "updateService",
+        "tags": [
+          "services"
+        ],
+        "summary": "Change a service",
+        "description": "The same three validations as adding one (400), and a service that does not exist is a 404. Editing the price does not re-price anything already recorded: an appointment reads the service price when it is listed, while a treatment plan item copied the price on the day it was added — so a raise shows up on the next quote and not on an agreed plan.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `service_id` to change.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServiceRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The service was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank, the duration is not a whole number of minutes from 5 to 480, or the price is not a number from 0 up to 1,000,000.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no service has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteService",
+        "tags": [
+          "services"
+        ],
+        "summary": "Remove a service from the catalogue",
+        "description": "A service an appointment or a treatment plan item still refers to cannot be removed: the database refuses the delete and the error handler answers 409, which is why the price history of a booked appointment cannot be erased by deleting what it points at. A service nothing refers to is removed.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `service_id` to remove.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The service was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no service has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "An appointment or a treatment plan item still uses this service, so it cannot be deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inventory": {
+      "get": {
+        "operationId": "listInventory",
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Every item, by category",
+        "description": "Each item with its unit, the quantity on hand, the reorder level and the expiry date. An item is low when its quantity is at or below the reorder level. Admin, assistant and dentist may read the list — a dentist needs it to record what a visit used; a receptionist does not.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "Every item, by category then name.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InventoryItem"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createInventoryItem",
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Register an item, with its starting stock",
+        "description": "The item fields plus an optional `quantity` for the stock it arrives with. The item and its first ledger row are written in one transaction: a starting quantity above zero becomes a `Stock In` row noted `Starting stock`, so an item never exists with a quantity that nothing explains. Admin and assistant only: a dentist takes stock out but does not open items.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "assistant"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryItemRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new item, and a sentence for the page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InventoryCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank or longer than 100 characters, the reorder level is not a whole number of 0 or more, the expiry date is not a real `YYYY-MM-DD` date, or the starting quantity is not a whole number of 0 or more.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inventory/transactions": {
+      "get": {
+        "operationId": "listInventoryTransactions",
+        "tags": [
+          "inventory"
+        ],
+        "summary": "The stock ledger",
+        "description": "The newest 100 stock changes, newest first, each with the item's name and unit, the change, the quantity it left behind, the reason, the optional note and who recorded it. `item_id` narrows it to one item and is read the way every id in this API is, so a value that is not a whole number is a 404 rather than a 400. A null `user_name` means the account that recorded the change has since been deleted; the movement it made stays.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "description": "Only the changes to this item.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The newest 100 changes, newest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/InventoryTransaction"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`item_id` is present but is not a whole number.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inventory/{id}": {
+      "put": {
+        "operationId": "updateInventoryItem",
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Edit an item's details",
+        "description": "The same field validations as registering one, except for the stock: the quantity is not editable here, because every change to it must leave a ledger row and that is what the adjust operation is for. A quantity sent to this operation is ignored rather than written.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `item_id` to change.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryItemRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The item was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The name is blank or longer than 100 characters, the reorder level is not a whole number of 0 or more, or the expiry date is not a real `YYYY-MM-DD` date.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no item has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteInventoryItem",
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Remove an item and its ledger",
+        "description": "Admin only. The item's stock history is removed with it — the ledger rows cascade — so a deleted item leaves no movement pointing at a row that is gone. An id that is not a whole number, or no such item, is a 404; nothing in the system refuses this delete.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `item_id` to remove.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The item and its ledger were removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no item has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/inventory/{id}/adjust": {
+      "post": {
+        "operationId": "adjustInventoryStock",
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Change an item's stock",
+        "description": "The only way stock moves, and every movement leaves a ledger row. `change` is a whole number other than zero — positive adds, negative takes out — and `reason` is one of `Stock In`, `Used`, `Adjustment` or `Expired`. The sign has to agree with the reason: `Stock In` must add, `Used` and `Expired` must take out, and only `Adjustment` may go either way. `note` is optional and cut to 255 characters.\n\nA **dentist may only record `Used`** (403): taking stock out for a procedure is what a dentist does here, and receiving a delivery or writing off expired stock is an admin's or an assistant's. More stock than there is would go below zero, which is a 409 that changes nothing. Crossing down through the reorder level notifies the admins in the app, and that side effect never changes this response.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `item_id` whose stock changes.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StockAdjustmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The stock was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`change` is not a whole number other than zero, `reason` is not one of the four reasons, or the sign of `change` disagrees with the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is not one of the allowed roles, or it belongs to a dentist recording a reason other than `Used`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number, or no item has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "There is not enough of the item in stock for this change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "operationId": "listNotifications",
+        "tags": [
+          "notifications"
+        ],
+        "summary": "My inbox, and how much of it is unread",
+        "description": "The 30 newest notifications addressed to the calling account, newest first, plus the unread count. Every signed-in role has an inbox, and the token's `user_id` decides whose it is — there is no id to pass, so there is no way to read someone else's.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "The 30 newest notifications and the unread count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationInbox"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/read-all": {
+      "patch": {
+        "operationId": "markAllNotificationsRead",
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Mark my whole inbox as read",
+        "description": "Sets `read_at` on every unread notification addressed to the caller, leaves the already-read ones untouched, and answers the same whether or not there was anything left to mark — so a page that refreshes the bell does not have to read the count first.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "responses": {
+          "200": {
+            "description": "Everything unread is now read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/{id}/read": {
+      "patch": {
+        "operationId": "markNotificationRead",
+        "tags": [
+          "notifications"
+        ],
+        "summary": "Mark one notification as read",
+        "description": "Sets `read_at` on one notification, but only if it belongs to the caller: an id belonging to another account matches no row and changes nothing, and the answer is the same `200`, because an inbox is not a place to probe for other people's ids. An `id` that is not a whole number is the same 404 that every id in this API is.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "patient",
+          "dentist",
+          "admin",
+          "receptionist",
+          "assistant"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The `notification_id` to mark as read.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The notification is read, or was not the caller's.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Message"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`id` is not a whole number.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reports": {
+      "get": {
+        "operationId": "getReport",
+        "tags": [
+          "reports"
+        ],
+        "summary": "The dashboard's aggregates, over one date range",
+        "description": "Six groups of aggregates over one range of clinic dates: appointments by status, by dentist, by service and by week; patients total and new; treatment plans by status with their estimated value; the current condition of every tooth, counted by condition; and the inventory items that are low or expiring.\n\n`from` and `to` are `YYYY-MM-DD` and default to the last 30 days up to the clinic's today. Both are validated (400): a value that is not a real date, or a `from` later than a `to`. The range filters appointments by their slot's date, new patients and plans by the date they were created, and it does not filter the odontogram or the inventory aggregates — those are the current state, not a window.\n\nThe money here is an estimate from service prices, and this system bills nothing: a plan's `value` is the sum of the prices its items copied, an appointment's price is read when it is listed, and no payment is recorded anywhere.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "The first clinic date in the range, as `YYYY-MM-DD`. Defaults to 29 days before the clinic's today.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "The last clinic date in the range, as `YYYY-MM-DD`. Defaults to the clinic's today.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The aggregates for the range that was used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Report"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`from` or `to` is not a real date in `YYYY-MM-DD` form, or `from` is later than `to`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4510,6 +5754,712 @@
           },
           "message": {
             "type": "string"
+          }
+        }
+      },
+      "AssignableRole": {
+        "type": "string",
+        "description": "A role an admin can give on the Users page. `dentist` is not one of them: a dentist is a profile as well as an account, and is created on the Dentists page.",
+        "enum": [
+          "admin",
+          "receptionist",
+          "assistant",
+          "patient"
+        ]
+      },
+      "UserAccount": {
+        "type": "object",
+        "description": "One account as an admin's list shows it. Never the password hash.",
+        "required": [
+          "user_id",
+          "name",
+          "email",
+          "phone",
+          "role",
+          "active",
+          "created_at"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string",
+            "format": "email"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "active": {
+            "type": "boolean",
+            "description": "A switched-off account keeps its history and cannot log in."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the account was created."
+          }
+        }
+      },
+      "UserCreateRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "email",
+          "password",
+          "role"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The account holder's full name."
+          },
+          "email": {
+            "type": "string",
+            "format": "email",
+            "description": "Used to log in; unique across the clinic."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "description": "At least six characters; handed to the account holder."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional contact number."
+          },
+          "role": {
+            "$ref": "#/components/schemas/AssignableRole"
+          }
+        }
+      },
+      "UserUpdateRequest": {
+        "type": "object",
+        "description": "Any one of these is enough, and only the ones sent are written. A request carrying none of them is a 400.",
+        "properties": {
+          "role": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AssignableRole"
+              }
+            ],
+            "description": "The new role. An account that is a dentist's can be neither the source nor the target of a role change here."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "`true` switches the account on, anything else switches it off. An admin cannot switch off their own account."
+          },
+          "password": {
+            "type": "string",
+            "minLength": 6,
+            "description": "A new password, at least six characters. The old one is not required and is not checked."
+          }
+        }
+      },
+      "UserCreated": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "message"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "integer",
+            "description": "The new account id."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "description": "One service the clinic offers.",
+        "required": [
+          "service_id",
+          "name",
+          "duration_minutes",
+          "price"
+        ],
+        "properties": {
+          "service_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "description": "How long the appointment that books this service is."
+          },
+          "price": {
+            "type": "number",
+            "description": "The price read now. A plan item copies it when it is added; an appointment reads it when it is listed."
+          }
+        }
+      },
+      "ServiceRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "duration_minutes",
+          "price"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "What the clinic calls the service."
+          },
+          "duration_minutes": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 480,
+            "description": "A whole number of minutes from 5 to 480."
+          },
+          "price": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 1000000,
+            "description": "The clinic's currency, at least 0 and below 1,000,000."
+          }
+        }
+      },
+      "ServiceCreated": {
+        "type": "object",
+        "required": [
+          "service_id",
+          "message"
+        ],
+        "properties": {
+          "service_id": {
+            "type": "integer",
+            "description": "The new service id."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "InventoryReason": {
+        "type": "string",
+        "description": "Why stock moved. `Stock In` must add, `Used` and `Expired` must take out, and only `Adjustment` may go either way. A dentist may record `Used` and nothing else.",
+        "enum": [
+          "Stock In",
+          "Used",
+          "Adjustment",
+          "Expired"
+        ]
+      },
+      "InventoryItem": {
+        "type": "object",
+        "description": "One stock item. It is low when `quantity` is at or below `reorder_level`.",
+        "required": [
+          "item_id",
+          "name",
+          "category",
+          "unit",
+          "quantity",
+          "reorder_level",
+          "expiry_date",
+          "created_at"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "description": "Defaults to `Supplies` when blank."
+          },
+          "unit": {
+            "type": "string",
+            "description": "What one is counted in, e.g. `pcs` or `box`. Defaults to `pcs`."
+          },
+          "quantity": {
+            "type": "integer",
+            "description": "The stock on hand. It only moves through the adjust operation."
+          },
+          "reorder_level": {
+            "type": "integer",
+            "description": "At or below this the item is low. Defaults to 10."
+          },
+          "expiry_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`, or null when it does not expire."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the item was registered."
+          }
+        }
+      },
+      "InventoryItemRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "description": "The item fields. `quantity` is the starting stock and is read only when registering an item; an edit ignores it, because stock moves through the adjust operation and every movement must leave a ledger row.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 50,
+            "description": "Defaults to `Supplies` when blank."
+          },
+          "unit": {
+            "type": "string",
+            "maxLength": 20,
+            "description": "Defaults to `pcs` when blank."
+          },
+          "reorder_level": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "A whole number of 0 or more. Defaults to 10."
+          },
+          "expiry_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`YYYY-MM-DD`, or null when it does not expire."
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The starting stock, when registering an item. A quantity above zero becomes a `Stock In` ledger row."
+          }
+        }
+      },
+      "InventoryCreated": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "message"
+        ],
+        "properties": {
+          "item_id": {
+            "type": "integer",
+            "description": "The new item id."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "InventoryTransaction": {
+        "type": "object",
+        "description": "One movement of stock, as the ledger keeps it.",
+        "required": [
+          "txn_id",
+          "item_id",
+          "item_name",
+          "unit",
+          "change",
+          "quantity_after",
+          "reason",
+          "note",
+          "user_name",
+          "created_at"
+        ],
+        "properties": {
+          "txn_id": {
+            "type": "integer"
+          },
+          "item_id": {
+            "type": "integer"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "change": {
+            "type": "integer",
+            "description": "Positive added stock, negative stock taken out."
+          },
+          "quantity_after": {
+            "type": "integer",
+            "description": "What the item held once this movement was written."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/InventoryReason"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A free sentence, when one was given."
+          },
+          "user_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who recorded the movement, or null when that account has since been deleted."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "When the stock moved."
+          }
+        }
+      },
+      "StockAdjustmentRequest": {
+        "type": "object",
+        "required": [
+          "change",
+          "reason"
+        ],
+        "properties": {
+          "change": {
+            "type": "integer",
+            "description": "A whole number other than zero. Positive adds stock, negative takes it out."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/InventoryReason"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional, cut to 255 characters."
+          }
+        }
+      },
+      "Notification": {
+        "type": "object",
+        "description": "One in-app message addressed to one account.",
+        "required": [
+          "notification_id",
+          "user_id",
+          "message",
+          "link",
+          "read_at",
+          "created_at"
+        ],
+        "properties": {
+          "notification_id": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "integer",
+            "description": "The account it belongs to: the only one that can read it."
+          },
+          "message": {
+            "type": "string"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the bell sends you, e.g. `/inventory`."
+          },
+          "read_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it was marked read, or null while it is unread."
+          },
+          "created_at": {
+            "type": "string"
+          }
+        }
+      },
+      "NotificationInbox": {
+        "type": "object",
+        "required": [
+          "unread",
+          "items"
+        ],
+        "properties": {
+          "unread": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many of the caller's notifications have no `read_at`. It counts the whole inbox, not the 30 listed."
+          },
+          "items": {
+            "type": "array",
+            "description": "The 30 newest, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            }
+          }
+        }
+      },
+      "Report": {
+        "type": "object",
+        "description": "The dashboard's aggregates for one range of clinic dates. Money is an estimate from service prices; nothing here is a payment.",
+        "required": [
+          "from",
+          "to",
+          "appointments",
+          "patients",
+          "plans",
+          "conditions",
+          "inventory"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "The first date of the range actually used, `YYYY-MM-DD`."
+          },
+          "to": {
+            "type": "string",
+            "description": "The last date of the range actually used, `YYYY-MM-DD`."
+          },
+          "appointments": {
+            "type": "object",
+            "description": "Appointments whose slot falls in the range.",
+            "required": [
+              "byStatus",
+              "byDentist",
+              "byService",
+              "byWeek",
+              "noShows"
+            ],
+            "properties": {
+              "byStatus": {
+                "type": "array",
+                "description": "One row per status present in the range, cancelled ones included.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "n"
+                  ],
+                  "properties": {
+                    "status": {
+                      "$ref": "#/components/schemas/AppointmentStatus"
+                    },
+                    "n": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "byDentist": {
+                "type": "array",
+                "description": "One row per dentist with appointments in the range, busiest first.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "total",
+                    "done",
+                    "cancelled"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "done": {
+                      "type": "integer"
+                    },
+                    "cancelled": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "byService": {
+                "type": "array",
+                "description": "One row per service booked in the range, most booked first. Cancelled appointments are not counted.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "n"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "n": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "byWeek": {
+                "type": "array",
+                "description": "One row per week, in date order; a week starts on Monday and cancelled appointments are not counted.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "week",
+                    "n"
+                  ],
+                  "properties": {
+                    "week": {
+                      "type": "string",
+                      "description": "The Monday that starts the week, `YYYY-MM-DD`."
+                    },
+                    "n": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              },
+              "noShows": {
+                "type": "integer",
+                "description": "Appointments in the range that are still pending or confirmed although their day has passed."
+              }
+            }
+          },
+          "patients": {
+            "type": "object",
+            "required": [
+              "total",
+              "new"
+            ],
+            "properties": {
+              "total": {
+                "type": "integer",
+                "description": "Every patient account, whatever the range."
+              },
+              "new": {
+                "type": "integer",
+                "description": "Patient accounts created inside the range."
+              }
+            }
+          },
+          "plans": {
+            "type": "array",
+            "description": "One row per plan status, for plans created inside the range. `value` is the sum of the prices their items copied.",
+            "items": {
+              "type": "object",
+              "required": [
+                "status",
+                "n",
+                "value"
+              ],
+              "properties": {
+                "status": {
+                  "$ref": "#/components/schemas/PlanStatus"
+                },
+                "n": {
+                  "type": "integer",
+                  "description": "How many distinct plans have this status."
+                },
+                "value": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "conditions": {
+            "type": "array",
+            "description": "The current condition of every tooth — the newest finding per tooth — counted by condition. `Healthy` is not listed, and no range applies.",
+            "items": {
+              "type": "object",
+              "required": [
+                "condition",
+                "n"
+              ],
+              "properties": {
+                "condition": {
+                  "$ref": "#/components/schemas/ToothCondition"
+                },
+                "n": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "inventory": {
+            "type": "object",
+            "description": "The stock that wants attention now; no range applies.",
+            "required": [
+              "lowStock",
+              "expiring"
+            ],
+            "properties": {
+              "lowStock": {
+                "type": "array",
+                "description": "Items at or below their reorder level, emptiest first.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "quantity",
+                    "reorder_level",
+                    "unit"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "reorder_level": {
+                      "type": "integer"
+                    },
+                    "unit": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "expiring": {
+                "type": "array",
+                "description": "Items that expire within 30 days, soonest first.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "expiry_date",
+                    "quantity",
+                    "unit"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "expiry_date": {
+                      "type": "string",
+                      "description": "`YYYY-MM-DD`."
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "unit": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
