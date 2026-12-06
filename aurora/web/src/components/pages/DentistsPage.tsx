@@ -24,7 +24,7 @@ function Dentists() {
       <div className="grid">
         {dentists.data?.map((d) => (
           <div key={d.dentist_id} className="card dentist-card">
-            <h3>{d.name}</h3>
+            <h2>{d.name}</h2>
             <div className="spec">{d.specialization}</div>
             <p>{d.email}</p>
             {d.phone && <p>{d.phone}</p>}

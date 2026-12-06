@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { HOME, MENUS, getAuth, logout } from '../lib/api';
 import Bell from './Bell';
+import BrandMark from './BrandMark';
 
 const KEY = 'aurora-nav-collapsed';
 
@@ -41,7 +42,7 @@ export default function Nav() {
       <header className="nav">
         <div className="nav-inner">
           <a className="brand" href={HOME[user.role]}>
-            <span className="brand-mark">A</span>Aurora
+            <BrandMark />Aurora
           </a>
           <nav className="nav-links">
             {MENUS[user.role].map(([href, label]) => (

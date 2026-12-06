@@ -1,6 +1,7 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { HOME, api, getAuth, setAuth } from '../../lib/api';
 import type { Auth } from '../../lib/types';
+import BrandMark from '../BrandMark';
 import { Page, useApiMutation, useFlash } from '../Page';
 
 export default function LoginPage() {
@@ -51,7 +52,7 @@ function Login() {
   return (
     <div className="login-wrap">
       <div className="brand">
-        <span className="brand-mark">A</span>Aurora
+        <BrandMark />Aurora
       </div>
 
       <div className="card">
