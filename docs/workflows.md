@@ -60,9 +60,12 @@ sequenceDiagram
 
 Two things a reader should take from this diagram. The commit happens before any external work, so a provider
 that is down, slow or refusing cannot cost the clinic a booking — the response is still `201`, and the failure
-is a `failed` Provider State row that the next lifecycle touch retries. And the patient's confirmation is one
-event on the chokepoint: `notify()` writes the in-app row for every kind and only then decides, from the
-allowlist, whether that same event also reaches an inbox.
+is a `failed` Provider State row that the next lifecycle touch retries. For a create that touch is the next
+status change that keeps the appointment going ahead (`Pending` → `Confirmed` or `Checked In`), and it re-asks
+only the providers whose row is still due, so a calendar that did get the event is not asked again. A failed
+removal is retried the same way, by the next removal. And the patient's confirmation is one event on the
+chokepoint: `notify()` writes the in-app row for every kind and only then decides, from the allowlist, whether
+that same event also reaches an inbox.
 
 ## 2. The reminder job
 
@@ -103,15 +106,18 @@ the two channels cannot describe different appointments.
 
 ## 3. Calendar lifecycle
 
-Four commands, and one small closed set of states per appointment per Calendar Binding. `failed` means the
-command is still due — not abandoned — which is why the next touch retries it; `deleted` is terminal and is
-never left, which is why a second removal asks the provider nothing.
+Four commands, one targeted retry of the create they can leave due, and one small closed set of states per
+appointment per Calendar Binding. `failed` means the command is still due — not abandoned — which is why the
+next touch retries it: a create on the next status change that keeps the appointment going ahead, a removal on
+the next removal. The retry is not a second `booked()`: only a provider whose row says `failed` or `pending` is
+re-asked, because `created` already holds the event and `deleted` is terminal and never left, which is also why
+a second removal asks the provider nothing.
 
 | State | What it means | How it is left |
 |---|---|---|
 | `pending` | a command is due, and this attempt has not answered yet | by `created`, `failed` (attempt bound passed), or the budget never reached it |
 | `created` | the external object exists and its identity is recorded | by a removal |
-| `failed` | the last attempt failed and its reason is recorded; the command is still due | by the next lifecycle touch that succeeds |
+| `failed` | the last attempt failed and its reason is recorded; the command is still due | by the next lifecycle touch that re-issues it: a create on the next `Confirmed`/`Checked In`, a removal on the next removal |
 | `deleted` | the external object is gone | never |
 
 ```mermaid
@@ -135,8 +141,19 @@ sequenceDiagram
             S->>DB: state = created, identity recorded
         else refused, or the 2000 ms attempt bound passed
             S->>DB: state = failed, reason recorded
-            Note over DB: still due, not abandoned
+            Note over DB: still due, not abandoned<br/>a confirmation or check-in retries it
         end
+    end
+
+    Note over H,DB: retry — PATCH /api/appointments/:id/status to Confirmed or Checked In, after the write committed
+    H->>S: retryDueCreates(facts)
+    S->>DB: read each provider's row
+    alt the row says failed or pending
+        S->>P: create — the same command, inside the same 2000 ms bound
+        P-->>S: external identity, or a refusal
+        S->>DB: state = created, or failed with the reason
+    else created, deleted, or no row at all
+        S->>S: no provider call — already in step, terminal, or never asked
     end
 
     Note over H,DB: cancelled — PATCH /api/appointments/:id/cancel, after the transaction committed
@@ -148,7 +165,7 @@ sequenceDiagram
         P-->>S: done, or a refusal
         S->>DB: state = deleted, or failed with the identity kept
     else nothing was ever written
-        S->>DB: no row, or a failed row settled to deleted
+        S->>DB: no row, or a failed create settled to deleted — cancelled, so nothing is wanted
     end
 
     Note over H,DB: completed — PATCH /api/appointments/:id/status to In Progress or Done
@@ -164,12 +181,16 @@ sequenceDiagram
     end
     H->>DB: then the user row goes and the cascade removes the appointments
 
-    Note over S,DB: retry — the next command on a failed appointment re-attempts it with the identity already recorded
+    Note over S,DB: a removal that failed is still due — the next removal re-attempts it with the identity kept
     Note over S,DB: bounds — 2000 ms per provider, 3000 ms for the fan-out<br/>a provider the budget never reached is pending: due, and not blamed
 ```
 
-Three details this diagram is here to make visible:
+Four details this diagram is here to make visible:
 
+- **A retry is targeted, never a second booking.** Only a `failed` or `pending` row is re-asked, so the healthy
+  provider that already has the event is not called twice and a duplicate event cannot be written. The status
+  guard is the one a booking uses, read at attempt time, so a `Cancelled`, `In Progress` or `Done` appointment
+  gets no event written for it however often the retry runs.
 - **The bound is per provider and per command.** A provider that accepts the connection and then says nothing
   is abandoned at 2000 ms and its row is settled `failed` with the bound named in the reason; the whole fan-out
   is capped at 3000 ms, so a second hung provider gets only what is left of the budget and a provider it never

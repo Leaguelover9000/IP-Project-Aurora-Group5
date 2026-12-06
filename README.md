@@ -49,8 +49,9 @@ The seeded sample data uses these accounts; the login page has buttons that fill
 Other dentists: `reyes@clinic.com`, `cruz@clinic.com` (`dentist123`). Other patients: `lea@example.com`,
 `marco@example.com` (`patient123`). The sample data also has a waiting queue for today, a full record for one
 patient (odontogram with history, an approved and a proposed plan, a past visit), a follow-up still to book,
-and inventory with one low-stock and one expiring item. Slots are generated for the next 14 weekdays only, so
-`npm run db:reset` later if they run out.
+and inventory with two low-stock items (Composite resin A2 at 3 and Face masks at 4, both at or below their
+reorder level) and one expiring item. Slots are generated for the next 14 calendar days with the weekends
+skipped — ten weekdays per dentist, 9–12 and 1–4 in 30-minute slots — so `npm run db:reset` later if they run out.
 
 ## What each role can do
 
