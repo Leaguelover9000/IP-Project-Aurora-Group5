@@ -6,7 +6,7 @@ import { db } from '../db/index.ts';
 import { appointmentStatus, appointments, dentists, schedules, services, users, type AppointmentStatus } from '../db/schema.ts';
 import { auth, me, role, type Role } from '../middleware/auth.ts';
 import { dentistUserId, notify } from '../notify.ts';
-import { httpError, isDate, isFuture, toId } from '../utils.ts';
+import { clinicToday, httpError, isDate, isFuture, toId } from '../utils.ts';
 
 const router = Router();
 
@@ -198,7 +198,7 @@ router.patch('/:id/status', auth, role('dentist', 'admin', 'receptionist'), asyn
   if (!step.from.includes(appt.status)) {
     throw httpError(409, `Cannot change a ${appt.status} appointment to ${status}`);
   }
-  if (status === 'Checked In' && appt.schedule_date !== new Date().toLocaleDateString('en-CA')) {
+  if (status === 'Checked In' && appt.schedule_date !== clinicToday()) {
     throw httpError(409, 'Patients can only be checked in on the day of their appointment');
   }
 
