@@ -16,6 +16,7 @@ import notificationRoutes from './routes/notifications.ts';
 import inventoryRoutes from './routes/inventory.ts';
 import reportRoutes from './routes/reports.ts';
 import healthRoutes from './routes/health.ts';
+import openapiRoutes from './routes/openapi.ts';
 
 export const app = express();
 app.use(cors());
@@ -30,6 +31,9 @@ app.use((req, res, next) => {
 // Health first and without a guard: a platform healthcheck reaches it before anything else, and a
 // database or Integration problem must not hide behind a login.
 app.use('/api/health', healthRoutes);
+// The API's own description: the document and its reference page, both public, both mounted before
+// the guarded routes for the same reason the health check is — a client author has no account yet.
+app.use('/api', openapiRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/dentists', dentistRoutes);
 app.use('/api/services', serviceRoutes);
