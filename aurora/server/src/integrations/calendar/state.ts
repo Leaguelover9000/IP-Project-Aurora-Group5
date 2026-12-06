@@ -66,12 +66,6 @@ export async function recordedProviderState(
   return { state: row.state, externalIdentity: row.external_identity, lastError: row.last_error };
 }
 
-/** The identity this provider already has for the appointment, or null when it was never recorded. */
-export async function recordedIdentity(appointmentId: number, provider: string): Promise<string | null> {
-  const recorded = await recordedProviderState(appointmentId, provider);
-  return recorded?.externalIdentity ?? null;
-}
-
 /** Every Provider State recorded for one appointment, in provider order. No rows is a normal answer. */
 export async function findProviderStates(appointmentId: number) {
   return db

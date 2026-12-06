@@ -18,8 +18,17 @@ export function resendEndpoint(baseUrl: string = DEFAULT_RESEND_BASE_URL): strin
   return `${baseUrl.replace(/\/+$/, '')}${RESEND_EMAILS_PATH}`;
 }
 
-/** How long one send may take before it is treated as failed. */
-export const SEND_TIMEOUT_MS = 5000;
+/**
+ * How long one send may take before it is treated as failed.
+ *
+ * It is the email half of a booking's external work, so it is kept inside the budget the calendar
+ * fan-out runs under (EXTERNAL_WORK_BUDGET_MS, integrations/calendar/seam.ts): a booking waits for the
+ * slower of its two halves, which is only true while neither half may outlast the other by much. A
+ * healthy Resend answers in a few hundred milliseconds, so this is generous for one POST, and a send
+ * that runs past it is abandoned and reported as failed — the attempt is recorded, the booking is not
+ * held open.
+ */
+export const SEND_TIMEOUT_MS = 2_000;
 
 interface ResendResponse {
   id?: string;

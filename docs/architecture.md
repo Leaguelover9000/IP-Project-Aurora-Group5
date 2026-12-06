@@ -96,17 +96,29 @@ no VALARM and no ATTENDEE), a time-boxed transport makes the call, and create-on
 etag-guarded writes (`If-Match`, re-read and retry once on a stale etag) make a retry safe; identity is the
 resource path plus the ETag.
 
-**The email seam and its adapter.** `integrations/email/seam.ts` is one command, `deliver`. Which events may
-reach an inbox is a single table (`allowlist.ts`): booking confirmation, the 24-hour reminder, cancellation —
-patient-facing moments only, never staff, inventory or clinical events. Bodies are built from a narrow fact set
-(dentist, service, date, time, clinic, link) with nowhere to put a diagnosis or a note, and the plain-text and
-HTML parts come from that one fact set so they cannot disagree. The Resend adapter is the only code that knows
-the provider's protocol; it is a time-boxed HTTPS POST with no SDK. Every attempt writes a Delivery row before
-the send and closes it with the outcome after, so "was this patient reminded?" is a query.
+**The email seam and its adapter.** `integrations/email/seam.ts` is one command, `deliver`, and one targeted retry,
+`retryFailedConfirmation`. Which events may reach an inbox is a single table (`allowlist.ts`): booking
+confirmation, the 24-hour reminder, cancellation — patient-facing moments only, never staff, inventory or
+clinical events. Bodies are built from a narrow fact set (dentist, service, date, time, clinic, link) with
+nowhere to put a diagnosis or a note, and the plain-text and HTML parts come from that one fact set so they
+cannot disagree. The Resend adapter is the only code that knows the provider's protocol; it is a time-boxed
+HTTPS POST with no SDK. Every attempt writes a Delivery row before the send and closes it with the outcome
+after, so "was this patient reminded?" is a query — and a retry is a new row, because a Delivery is one attempt.
+
+A confirmation that failed is not the end of the story: it is still owed to a patient whose appointment is
+still going ahead, so the next lifecycle change that keeps the appointment going (`Pending` → `Confirmed` or
+`Checked In`) re-attempts it — the same hook that re-issues a calendar create that is still due, and just as
+narrow. It re-asks only the recipients whose *latest* attempt of that one kind for that one appointment
+failed, so an event that did reach the patient is never sent twice and nothing is resent in bulk. Only the
+confirmation is retried: a reminder is claimed at most once by design (a duplicate is something the patient
+sees; a missed one is not), and a cancellation is the end of the appointment rather than a moment it can still
+owe something.
 
 **The reminder job.** An interval timer inside the process — `notify.ts`, every
-`REMINDER_INTERVAL_MINUTES` (default 15) — selects the appointments starting inside the lookahead window
-(default 24 h) that have not been reminded, then *claims* each one with a single conditional `UPDATE …
+`REMINDER_INTERVAL_MINUTES` (default 15, and a declared fraction such as `0.1` = six seconds is allowed down to
+`0.05`, which is what lets an end-to-end stack exercise this path in seconds through configuration rather than
+through a test-only trigger) — selects the appointments starting inside the lookahead window (default 24 h) that
+have not been reminded, then *claims* each one with a single conditional `UPDATE …
 RETURNING` before anything is sent. The claim is the once-only guarantee: a second run, an overlapping run or
 a restart cannot deliver a second reminder. The job is started only after the listener opens, and a
 termination signal stops it before the in-flight requests are given their drain bound.
@@ -124,7 +136,13 @@ termination signal stops it before the in-flight requests are given their drain 
   stated constraint, and `docs/deployment.md` is where an operator reads it.
 - **Failures are recorded, not raised.** No calendar, no email provider and no slow socket may fail, block or
   roll back a booking, a cancellation or a status change. The evidence of a failure lives in `provider_states`
-  and `deliveries`, surfaced by `GET /api/appointments/:id/providers` and by `/api/health`.
+  and `deliveries`, surfaced by `GET /api/appointments/:id/providers` for the calendars,
+  `GET /api/appointments/:id/deliveries` for the emails, and `/api/health` for both.
+- **External work is bounded, and the halves run together.** A booking or a cancellation does its calendar
+  fan-out and its email in parallel, so the request waits for the slower half rather than for their sum: each
+  attempt is bounded at 2000 ms, the whole fan-out at 3000 ms (`EXTERNAL_WORK_BUDGET_MS`) and one email call at
+  3000 ms (`EMAIL_WORK_BUDGET_MS`) with 2000 ms per send, so the total a `201` can spend on providers stays
+  around 3000 ms however many of them hang. Both are well inside the process's 10 s shutdown drain.
 
 The flows themselves — Booking with its transaction boundary, the reminder job from claim to delivery, and the
 calendar lifecycle including its retry and terminal states — are drawn in [workflows.md](workflows.md). The

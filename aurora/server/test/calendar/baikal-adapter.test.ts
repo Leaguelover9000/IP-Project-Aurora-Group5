@@ -214,6 +214,89 @@ test('a refused write is reported with the status and the path, and never the cr
   assert.ok(!error.message.includes(PASSWORD), 'a failure reason must never carry the credential');
 });
 
+test('a write that reports no usable ETag re-reads the object and records a real identity', async () => {
+  // A server, or a proxy in front of one, that creates the object but says nothing usable about its
+  // ETag on the write itself. The object exists, so failing here would record `failed` for something
+  // that is there — and the next removal would then settle the row to `deleted` without ever asking
+  // the provider to delete anything, stranding the object on the calendar for ever.
+  for (const reported of [null, '', '   ']) {
+    const server = fakeCalDavServer();
+    const baikal = baikalCalendarProvider({
+      url: 'https://dav.clinic.example',
+      username: 'aurora-writer',
+      password: PASSWORD,
+      calendarPath: 'calendars/aurora/default',
+      clinicTimezone: 'Asia/Manila',
+      now: () => NOW,
+      transport: async (request) => {
+        const response = await server.transport(request);
+        return request.method === 'PUT' ? { ...response, etag: reported } : response;
+      },
+    });
+
+    const identity = await baikal.create(APPOINTMENT);
+
+    // The identity is the one the object actually has: re-read with a PROPFIND, not guessed.
+    assert.deepEqual(
+      decodeIdentity(identity),
+      { path: PATH, etag: server.objects.get(PATH)?.etag },
+      `a PUT that reported ${JSON.stringify(reported)} should still record the object's real ETag`,
+    );
+    assert.deepEqual(server.requests.map((request) => request.method), ['PUT', 'PROPFIND']);
+  }
+});
+
+test('an unquoted ETag header is recorded as a usable If-Match value', async () => {
+  const server = fakeCalDavServer();
+  const baikal = baikalCalendarProvider({
+    url: 'https://dav.clinic.example',
+    username: 'aurora-writer',
+    password: PASSWORD,
+    calendarPath: 'calendars/aurora/default',
+    clinicTimezone: 'Asia/Manila',
+    now: () => NOW,
+    transport: async (request) => {
+      const response = await server.transport(request);
+      return request.method === 'PUT' ? { ...response, etag: 'bare-etag-1' } : response;
+    },
+  });
+
+  const identity = await baikal.create(APPOINTMENT);
+
+  // An ETag is a quoted string (RFC 9110); a server that sends it bare is answered in the form the
+  // next guarded write has to carry, which is what readEtag has always done.
+  assert.deepEqual(decodeIdentity(identity), { path: PATH, etag: '"bare-etag-1"' });
+  assert.deepEqual(server.requests.map((request) => request.method), ['PUT'], 'a usable ETag needs no re-read');
+});
+
+test('a write that reports no ETag anywhere still fails, and says so', async () => {
+  const server = fakeCalDavServer();
+  const baikal = baikalCalendarProvider({
+    url: 'https://dav.clinic.example',
+    username: 'aurora-writer',
+    password: PASSWORD,
+    calendarPath: 'calendars/aurora/default',
+    clinicTimezone: 'Asia/Manila',
+    now: () => NOW,
+    // The write strips its ETag, and the re-read cannot produce one either: there is no identity to
+    // record, so the command must stay due rather than be recorded as done.
+    transport: async (request) => {
+      const response = await server.transport(request);
+      if (request.method === 'PUT') return { ...response, etag: null };
+      return { status: 207, etag: null, body: '<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>' };
+    },
+  });
+
+  const error = await baikal.create(APPOINTMENT).then(
+    () => assert.fail('a write with no identity anywhere should throw'),
+    (reason: Error) => reason,
+  );
+
+  // Either the re-read or the write itself names the problem; both say there is no ETag to record.
+  assert.match(error.message, /ETag/);
+  assert.match(error.message, /aurora-appointment-42\.ics/);
+});
+
 test('the identity encodes the resource path and its ETag, and reads back exactly', () => {
   const identity = encodeIdentity({ path: PATH, etag: '"abc123"' });
 

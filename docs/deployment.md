@@ -117,11 +117,12 @@ is what lets a local stack run a CalDAV server and a Resend stand-in.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `REMINDER_INTERVAL_MINUTES` | `15` | How often the in-process reminder job runs, in minutes. |
-| `REMINDER_LOOKAHEAD_HOURS` | `24` | How far ahead it looks for appointments to remind about, in hours. |
+| `REMINDER_INTERVAL_MINUTES` | `15` | How often the in-process reminder job runs, in minutes. A whole number of minutes for a deployment; a fraction is accepted down to `0.05` (`0.1` is six seconds), which is how an end-to-end stack exercises the reminder path in seconds through configuration, with no test-only trigger in the process. |
+| `REMINDER_LOOKAHEAD_HOURS` | `24` | How far ahead it looks for appointments to remind about, in whole hours. |
 
-These two are not a block: blank means "use the default", and a value that is not a whole number of 1 or more is
-a startup error. The job itself is described in [workflows.md](workflows.md).
+These two are not a block: blank means "use the default". A cadence below `0.05` minutes, a lookahead that is
+not a whole number of hours of 1 or more, or a value that is not a number at all is a startup error rather than
+something quietly rounded. The job itself is described in [workflows.md](workflows.md).
 
 ## The startup order, and what each step refuses
 

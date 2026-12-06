@@ -16,8 +16,8 @@ export const migrationsFolder = path.resolve(import.meta.dirname, '../../drizzle
  * Applies every migration the database has not seen yet. Resolves when the schema is up to date and
  * throws (with what the database said) when it is not — the caller decides what a failure means.
  */
-export async function applyMigrations(folder: string = migrationsFolder): Promise<void> {
-  await migrate(db, { migrationsFolder: folder });
+export async function applyMigrations(): Promise<void> {
+  await migrate(db, { migrationsFolder });
 }
 
 /**
