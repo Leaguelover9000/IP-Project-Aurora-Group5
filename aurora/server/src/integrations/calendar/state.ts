@@ -38,13 +38,38 @@ export async function saveProviderState(entry: ProviderStateEntry): Promise<void
     });
 }
 
-/** The identity this provider already has for the appointment, or null when it was never recorded. */
-export async function recordedIdentity(appointmentId: number, provider: string): Promise<string | null> {
+/** One provider's whole record for one appointment: what the seam's guards and the admin view read. */
+export interface RecordedProviderState {
+  readonly state: ProviderState;
+  readonly externalIdentity: string | null;
+  readonly lastError: string | null;
+}
+
+/**
+ * The recorded row for one (appointment, provider), or null when the provider was never asked. The
+ * state matters as much as the identity: `deleted` is a terminal answer (a second removal must not
+ * reach the provider) and `failed` is a command that is still due.
+ */
+export async function recordedProviderState(
+  appointmentId: number,
+  provider: string,
+): Promise<RecordedProviderState | null> {
   const [row] = await db
-    .select({ external_identity: providerStates.external_identity })
+    .select({
+      state: providerStates.state,
+      external_identity: providerStates.external_identity,
+      last_error: providerStates.last_error,
+    })
     .from(providerStates)
     .where(and(eq(providerStates.appointment_id, appointmentId), eq(providerStates.provider, provider)));
-  return row?.external_identity ?? null;
+  if (!row) return null;
+  return { state: row.state, externalIdentity: row.external_identity, lastError: row.last_error };
+}
+
+/** The identity this provider already has for the appointment, or null when it was never recorded. */
+export async function recordedIdentity(appointmentId: number, provider: string): Promise<string | null> {
+  const recorded = await recordedProviderState(appointmentId, provider);
+  return recorded?.externalIdentity ?? null;
 }
 
 /** Every Provider State recorded for one appointment, in provider order. No rows is a normal answer. */
