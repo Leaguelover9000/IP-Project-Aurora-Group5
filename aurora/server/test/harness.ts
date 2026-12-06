@@ -103,11 +103,31 @@ export async function useThrowawayDatabase(
   // file's database is dropped when the file finishes.
   after(async () => {
     await options.beforeDrop?.();
+    await waitForNoSessions(admin, database);
     await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
     await admin.end();
   });
 
   return { database, url: databaseUrlFor(database) };
+}
+
+/**
+ * Waits until the database has no sessions left. Closing a pool is not quite the same as the server
+ * having noticed: a connection can still be listed for a moment, and dropping the database on top
+ * of it ends that session from under the client, which surfaces as an uncaught "terminating
+ * connection due to administrator command" after the last test. A few milliseconds of patience here
+ * is the difference between a suite that is green and one that fails once every few runs.
+ */
+async function waitForNoSessions(admin: pg.Client, database: string, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const { rows } = await admin.query<{ pid: number }>(
+      `SELECT pid FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+      [database],
+    );
+    if (rows.length === 0 || Date.now() > deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 /**
