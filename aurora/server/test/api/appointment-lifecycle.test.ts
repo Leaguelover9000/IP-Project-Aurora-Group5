@@ -53,6 +53,14 @@ async function forceStatus(appointmentId: number, status: string) {
   ]);
 }
 
+// The fixture always seeds the dentist, but the type says otherwise; proving it once keeps the id a
+// number for the helpers that take one, and fails loudly if that invariant ever breaks.
+function dentistIdOf(clinic: Clinic) {
+  const dentistId = clinic.dentist.dentist_id;
+  assert.ok(dentistId !== null, 'the clinic fixture seeds a dentist');
+  return dentistId;
+}
+
 // How many appointments of one dentist the database still holds. Read while the provider is being
 // called, this is what makes "before the cascade" observable rather than merely claimed.
 async function ownedAppointments(dentistId: number) {
@@ -216,6 +224,7 @@ test('a status change the flow refuses touches no calendar at all', async () => 
 
 test('deleting a dentist removes every one of their events while the rows still exist', async () => {
   const clinic = await seedClinic(api);
+  const dentistId = dentistIdOf(clinic);
   const first = await seedAppointment(api, clinic, { google_event_id: 'legacy-event-1' });
   const second = await seedAppointment(api, clinic, { google_event_id: 'legacy-event-2' });
   await forceStatus(first, 'Done');
@@ -225,12 +234,12 @@ test('deleting a dentist removes every one of their events while the rows still 
   const google = fakeProvider('google', {
     appointmentIdentity: legacyColumn,
     observe: async (call) => {
-      if (call === 'remove') stillThere.push(await ownedAppointments(clinic.dentist.dentist_id));
+      if (call === 'remove') stillThere.push(await ownedAppointments(dentistId));
     },
   });
   useCalendarProviders([google]);
 
-  const res = await api.request.delete(`/api/dentists/${clinic.dentist.dentist_id}`).set(bearer(clinic.admin));
+  const res = await api.request.delete(`/api/dentists/${dentistId}`).set(bearer(clinic.admin));
 
   assert.equal(res.status, 200, res.text);
   assert.deepEqual(res.body, { message: 'Dentist deleted' });
@@ -244,13 +253,14 @@ test('deleting a dentist removes every one of their events while the rows still 
   assert.deepEqual(stillThere, [2, 2]);
 
   // ...and the cascade did run afterwards.
-  assert.equal(await ownedAppointments(clinic.dentist.dentist_id), 0);
-  const dentist = await api.query(`SELECT 1 FROM dentists WHERE dentist_id = $1`, [clinic.dentist.dentist_id]);
+  assert.equal(await ownedAppointments(dentistId), 0);
+  const dentist = await api.query(`SELECT 1 FROM dentists WHERE dentist_id = $1`, [dentistId]);
   assert.equal(dentist.rowCount, 0);
 });
 
 test('a provider failure while deleting a dentist is recorded and never blocks the deletion', async () => {
   const clinic = await seedClinic(api);
+  const dentistId = dentistIdOf(clinic);
   const appointmentId = await seedAppointment(api, clinic, { google_event_id: 'legacy-event-1' });
   await forceStatus(appointmentId, 'Done');
 
@@ -269,7 +279,7 @@ test('a provider failure while deleting a dentist is recorded and never blocks t
   });
   useCalendarProviders([broken, google]);
 
-  const res = await api.request.delete(`/api/dentists/${clinic.dentist.dentist_id}`).set(bearer(clinic.admin));
+  const res = await api.request.delete(`/api/dentists/${dentistId}`).set(bearer(clinic.admin));
 
   assert.equal(res.status, 200, res.text);
   assert.deepEqual(res.body, { message: 'Dentist deleted' });
@@ -278,7 +288,7 @@ test('a provider failure while deleting a dentist is recorded and never blocks t
   ]);
   // The other provider was still attempted, and the dentist is gone.
   assert.deepEqual(google.calls, [{ command: 'remove', identity: 'legacy-event-1' }]);
-  assert.equal(await ownedAppointments(clinic.dentist.dentist_id), 0);
+  assert.equal(await ownedAppointments(dentistId), 0);
 });
 
 test('the refusal to delete a dentist with active appointments is unchanged, and removes nothing', async () => {
