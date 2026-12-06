@@ -18,6 +18,10 @@
 //     of which fit in provider_states.external_identity with no schema change.
 //   * no reminders and no invitations. The object carries one VEVENT and nothing else; the operator-
 //     facing statement of that limitation is in server/.env.example.
+//   * refusals that name the fix. A raw Sabre body is evidence, not advice: 401 means the value that
+//     reached the process is not the value that works, so the message names the user and the
+//     password's character count (never the password); 403 names the collection the account cannot
+//     write; 404 names the configured BAIKAL_CALENDAR_PATH and the shape it has to have.
 //
 // Every call is time-boxed by the transport (caldav.ts), and nothing here swallows an error: the
 // reason is what makes a broken provider distinguishable from a disabled one.
@@ -152,10 +156,72 @@ function usableEtag(raw: string | null | undefined): string | null {
   return trimmed === '' ? null : quoteEtag(trimmed);
 }
 
-/** What went wrong, in a form an operator can act on — and never the credential. */
-function refusal(method: string, path: string, response: CalDavResponse): Error {
+/**
+ * The facts about the configuration a refusal may state — never the password, only how long it is.
+ * These are the settings the adapter was built from, so a message names what that process actually
+ * holds rather than what the operator believes they deployed.
+ */
+interface RefusalContext {
+  readonly username: string;
+  /** The password's length in characters: the one fact about it a message may carry. */
+  readonly passwordLength: number;
+  /** The collection as BAIKAL_CALENDAR_PATH holds it, before the URL's prefix is joined on. */
+  readonly calendarPath: string;
+}
+
+/**
+ * The second half of a refusal: what to do about it, per status — the part that names the variable.
+ *
+ * Three raw Sabre bodies in a row (404, then 401) is what a misconfigured deployment actually looks
+ * like: correct, verbatim, and useless, because a body says what happened and not what to fix. A 401
+ * in particular means the value that reached the process is not the value that works, and the only
+ * thing that tells an operator which of the usual manglings happened is comparing lengths. So the
+ * length is stated and the secret is not: nothing here may print the password, any part of it, or the
+ * Authorization header that carries both.
+ */
+function adviceFor(status: number, context: RefusalContext): string | null {
+  switch (status) {
+    case 401:
+      return (
+        `Baikal refused the credentials (401) for user "${context.username}" with a ` +
+        `${context.passwordLength}-character password, so the value the app holds is not the one that ` +
+        'works. Check BAIKAL_USERNAME and BAIKAL_PASSWORD in the environment it actually runs with: ' +
+        'an unexpanded $, a value truncated at #, surrounding quotes and a trailing space are the ' +
+        'usual causes.'
+      );
+    case 403:
+      return (
+        `The credentials were accepted, so this is a permission problem rather than a wrong password: ` +
+        `the account "${context.username}" is not allowed to write in the collection ` +
+        `"${context.calendarPath}". Give that account write access to that calendar — in Baikal, the ` +
+        'calendar\'s sharing settings — and check BAIKAL_CALENDAR_PATH names a calendar it was given ' +
+        'write access to.'
+      );
+    case 404:
+      return (
+        `No collection exists at BAIKAL_CALENDAR_PATH "${context.calendarPath}", so there is nowhere ` +
+        'to write. That path must name the calendar collection itself, shaped ' +
+        'calendars/<username>/<calendar> (for example calendars/aurora/default), below the address ' +
+        'BAIKAL_URL points at — Baikal\'s own prefix is /dav.php. A 404 on a write means the ' +
+        'collection is missing, not the object: the object is created inside it.'
+      );
+    default:
+      // 412 keeps its own handling (the stale-ETag recovery above), and anything else is a status
+      // nothing here can advise on: the evidence speaks for itself.
+      return null;
+  }
+}
+
+/**
+ * What went wrong, in a form an operator can act on — and never the credential. A pure function of
+ * what it is told: the session hands it the settings, so the advice names the same values the failed
+ * call was made with.
+ */
+function refusal(method: string, path: string, response: CalDavResponse, context: RefusalContext): Error {
   const detail = response.body.replace(/\s+/g, ' ').trim().slice(0, 200);
-  return new Error(`Baikal answered ${response.status} to ${method} ${path}${detail ? `: ${detail}` : ''}`);
+  const said = `Baikal answered ${response.status} to ${method} ${path}${detail ? `: ${detail}` : ''}`;
+  const advice = adviceFor(response.status, context);
+  return new Error(advice === null ? said : `${said}. ${advice}`);
 }
 
 /**
@@ -170,6 +236,12 @@ interface BaikalSession {
   /** The zone the appointment's stored date and times are wall-clock values in. */
   readonly clinicTimezone: string;
   readonly authHeaders: Readonly<Record<string, string>>;
+  /**
+   * What a refusal says about this session's own configuration: it is built here, from the settings the
+   * session was built from, so the advice names the values the failed call actually carried. Every
+   * refusal goes through here, which is what keeps the password out of them — only its length is said.
+   */
+  refuse(method: string, path: string, response: CalDavResponse): Error;
   send(request: CalDavRequest): Promise<CalDavResponse>;
   urlOf(path: string): string;
   /** The ETag the server currently reports for a resource, or null when the resource is not there. */
@@ -198,6 +270,16 @@ function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
   const authorization = `Basic ${Buffer.from(`${settings.username}:${settings.password}`).toString('base64')}`;
   const authHeaders = { Authorization: authorization };
 
+  // The password is measured, never shown: its character count is the number an operator compares
+  // against the password they think they set, and it is not a disclosure.
+  const refusalContext: RefusalContext = {
+    username: settings.username,
+    passwordLength: [...settings.password].length,
+    calendarPath: settings.calendarPath,
+  };
+  const refuse = (method: string, path: string, response: CalDavResponse): Error =>
+    refusal(method, path, response, refusalContext);
+
   function send(request: CalDavRequest): Promise<CalDavResponse> {
     const transport =
       options.transport ?? injectedTransport ?? fetchTransport({ timeoutMs: options.timeoutMs ?? CALDAV_TIMEOUT_MS });
@@ -214,7 +296,7 @@ function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
       body: ETAG_PROPERTY_BODY,
     });
     if (response.status === 404) return null;
-    if (response.status !== 207 && response.status !== 200) throw refusal('PROPFIND', path, response);
+    if (response.status !== 207 && response.status !== 200) throw refuse('PROPFIND', path, response);
 
     const match = /<[^>]*getetag[^>]*>([^<]*)<\/[^>]*getetag>/i.exec(response.body);
     const etag = decodeXmlText(match?.[1]?.trim() ?? '');
@@ -248,7 +330,7 @@ function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
       body,
     });
     if (first.status !== 412) {
-      if (!isSuccess(first.status)) throw refusal('PUT', path, first);
+      if (!isSuccess(first.status)) throw refuse('PUT', path, first);
       return first;
     }
 
@@ -264,7 +346,7 @@ function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
     if (retried.status === 412) {
       throw new Error(`Baikal refused the update of ${path} twice as stale (If-Match ${reread}).`);
     }
-    if (!isSuccess(retried.status)) throw refusal('PUT', path, retried);
+    if (!isSuccess(retried.status)) throw refuse('PUT', path, retried);
     return retried;
   }
 
@@ -279,7 +361,7 @@ function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
       body: null,
     });
     if (isGone(first.status)) return;
-    if (first.status !== 412) throw refusal('DELETE', path, first);
+    if (first.status !== 412) throw refuse('DELETE', path, first);
 
     // The ETag went stale: read the current one and retry exactly once. If the object is gone, the
     // delete has achieved what it was asked to do.
@@ -296,13 +378,14 @@ function baikalSession(options: BaikalProviderOptions = {}): BaikalSession {
     if (retried.status === 412) {
       throw new Error(`Baikal refused the delete of ${path} twice as stale (If-Match ${reread}).`);
     }
-    throw refusal('DELETE', path, retried);
+    throw refuse('DELETE', path, retried);
   }
 
   return {
     calendarPath: joinPath(prefix, settings.calendarPath),
     clinicTimezone: settings.clinicTimezone,
     authHeaders,
+    refuse,
     send,
     urlOf,
     readEtag,
@@ -332,7 +415,7 @@ export function baikalCalendarProvider(options: BaikalProviderOptions = {}): Cal
       });
 
       if (isSuccess(created.status)) return await session.writtenIdentity(path, created);
-      if (created.status !== 412) throw refusal('PUT', path, created);
+      if (created.status !== 412) throw session.refuse('PUT', path, created);
 
       // 412 on "must not already exist": this appointment already has its object, so this run is a
       // retry. Keep the one object and bring it up to date under the ETag it already has.
@@ -383,7 +466,7 @@ export function baikalProbeWriter(options: BaikalProviderOptions = {}): BaikalPr
         body: ics,
       });
       if (isSuccess(created.status)) return await session.writtenIdentity(path, created);
-      if (created.status !== 412) throw refusal('PUT', path, created);
+      if (created.status !== 412) throw session.refuse('PUT', path, created);
 
       // The id is fresh, so an existing object can only be an earlier attempt of this same probe: its
       // object is the one to keep, brought up to date under the ETag it already has.

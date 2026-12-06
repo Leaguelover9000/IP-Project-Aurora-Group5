@@ -99,6 +99,14 @@ Aurora writes one calendar object per appointment. A CalDAV object is all it wri
 alarms) and no `ATTENDEE` (so no invitation email from the calendar server). Patient reminders are the in-app
 notification and the reminder email, never the calendar.
 
+**When Baikal refuses**, the reason on the test console's probe and on the Provider State row names what to fix: a
+**401** means the server rejected the credentials the process holds, and the message states the username and the
+*length* of the password it sent — so a length that is not the password's is the value having been mangled between
+the `.env` and the container (`$` expanded away, a value truncated at `#`, surrounding quotes, a trailing space); a
+**404** means no collection exists at `BAIKAL_CALENDAR_PATH`, which must be `calendars/<username>/<calendar>` (a 404
+on a write names the collection, not the object); a **403** means the account authenticated but may not write there.
+No message ever carries the password, any part of it, or the `Authorization` header.
+
 ### Email through Resend (leave the block empty to disable it)
 
 | Variable | Default | Effect |
