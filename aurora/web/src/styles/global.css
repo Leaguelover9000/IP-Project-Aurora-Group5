@@ -340,6 +340,10 @@ td.actions .btn + .btn { margin-left: 6px; }
 .cal-day.has-open:hover { border-color: var(--primary); }
 .cal-day.full { color: var(--muted); }
 .cal-day.full small { color: var(--danger); }
+/* a day whose slots are all booked still answers a click: it names the patient holding them */
+.cal-day.has-booked { cursor: pointer; }
+/* "Full" sits on the selected day's blue too, where the danger colour is unreadable */
+.cal-day.selected.full small { color: #fff; }
 .cal-day.selected { background: var(--primary); color: #fff; box-shadow: 0 6px 14px rgba(59, 91, 219, .26); }
 .cal-day-title { font-weight: 700; margin-bottom: 12px; }
 @media (max-width: 700px) {

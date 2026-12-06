@@ -1098,6 +1098,97 @@
             }
           }
         }
+      },
+      "delete": {
+        "operationId": "clearDay",
+        "tags": [
+          "schedules"
+        ],
+        "summary": "Clear one day's open slots",
+        "description": "Removes every `Open` slot the dentist has on one date, in one request. Booked slots are never touched: they are somebody's appointment, so they stay and are counted in `kept`, and the way to free one is to cancel that appointment. A dentist always clears their own day; an admin must send `dentist_id`. The response reports both counts, so a client can say why the day did not empty.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-required-roles": [
+          "dentist",
+          "admin"
+        ],
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": true,
+            "description": "The day to clear, as `YYYY-MM-DD`.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "dentist_id",
+            "in": "query",
+            "required": false,
+            "description": "Whose day to clear. Required for an admin; a dentist cannot clear another dentist's day.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The day was cleared; the two counts say what happened, and an empty day is still a 200 with `removed: 0`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DayCleared"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`date` is not a real `YYYY-MM-DD`, or an admin sent no `dentist_id`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or a token that is invalid or expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token is valid but its role is not allowed here.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`dentist_id` is not a whole number, or no dentist has it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/schedules/{id}": {
@@ -4816,7 +4907,7 @@
               "integer",
               "null"
             ],
-            "description": "The appointment on this slot when it is pending, confirmed or done; null for an open slot."
+            "description": "The appointment holding this slot, whatever state the visit is in (pending, confirmed, checked in, in progress or done); null for an open slot. A cancelled appointment frees its slot again, so it never appears here."
           },
           "appointment_status": {
             "oneOf": [
@@ -4882,6 +4973,30 @@
           },
           "message": {
             "type": "string"
+          }
+        }
+      },
+      "DayCleared": {
+        "type": "object",
+        "description": "What clearing one day did: the date, how many open slots went, and how many booked slots stayed because they are somebody's appointment.",
+        "required": [
+          "date",
+          "removed",
+          "kept"
+        ],
+        "properties": {
+          "date": {
+            "type": "string",
+            "format": "date",
+            "description": "The day that was cleared."
+          },
+          "removed": {
+            "type": "integer",
+            "description": "How many `Open` slots were deleted. `0` on a day with none."
+          },
+          "kept": {
+            "type": "integer",
+            "description": "How many `Booked` slots were left in place."
           }
         }
       },

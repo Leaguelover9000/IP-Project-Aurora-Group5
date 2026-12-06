@@ -270,6 +270,9 @@ const PRODUCIBLE_STATUS_CODES: Record<string, readonly number[]> = {
   'GET /api/schedules/me': [200, 401, 403],
   // Seven handler validations (400), `toId`/unknown dentist (404), an overlapping slot (409).
   'POST /api/schedules': [201, 400, 401, 403, 404, 409],
+  // Clearing one day: a `date` that is not a real `YYYY-MM-DD` or an admin without `dentist_id` (400),
+  // `toId`/unknown dentist (404). Booked slots are kept, so nothing here can refuse on state.
+  'DELETE /api/schedules': [200, 400, 401, 403, 404],
   // `toId`/look-up (404), not your slot (403), the slot is booked (409).
   'DELETE /api/schedules/{id}': [200, 401, 403, 404, 409],
 
