@@ -6,7 +6,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeCalDavServer, pathOf, type FakeCalDavServer } from '../support/fake-caldav.ts';
-import { baikalCalendarProvider, decodeIdentity, encodeIdentity, objectPath } from '../../src/integrations/calendar/baikal.ts';
+import {
+  baikalCalendarProvider,
+  baikalProbeWriter,
+  decodeIdentity,
+  encodeIdentity,
+  objectPath,
+  type BaikalProviderOptions,
+} from '../../src/integrations/calendar/baikal.ts';
 import { fetchTransport } from '../../src/integrations/calendar/caldav.ts';
 import type { AppointmentFacts } from '../../src/integrations/calendar/provider.ts';
 
@@ -212,6 +219,173 @@ test('a refused write is reported with the status and the path, and never the cr
   assert.match(error.message, /503/);
   assert.match(error.message, /aurora-appointment-42\.ics/);
   assert.ok(!error.message.includes(PASSWORD), 'a failure reason must never carry the credential');
+});
+
+// The refusals an operator actually meets. A deployed instance answered 404 (the collection path) and
+// then 401 (the credentials): correct, verbatim Sabre bodies that said what happened and not what to
+// fix. These assertions are about the second half of that sentence — the half that configures
+// something — and about the one fact a refusal may state about the secret, which is its length.
+const REFUSAL_USER = 'aurora-writer';
+const REFUSAL_PATH = '/dav.php/calendars/aurora/default/aurora-appointment-42.ics';
+const PROBE_PATH = '/dav.php/calendars/aurora/default/aurora-probe-7.ics';
+const PROBE_ICS = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n';
+
+// Sabre's own error documents, as the deployed server sent them: the evidence every refusal keeps,
+// verbatim, ahead of whatever advice is added to it.
+const REFUSAL_BODIES: Readonly<Record<number, string>> = {
+  401:
+    '<?xml version="1.0" encoding="utf-8"?>\n<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">\n' +
+    '  <s:exception>Sabre\\DAV\\Exception\\NotAuthenticated</s:exception>\n' +
+    '  <s:message>Username or password does not match</s:message>\n</d:error>',
+  403:
+    '<?xml version="1.0" encoding="utf-8"?>\n<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">\n' +
+    '  <s:exception>Sabre\\DAV\\Exception\\Forbidden</s:exception>\n' +
+    '  <s:message>You do not have permission to write to this node</s:message>\n</d:error>',
+  404:
+    '<?xml version="1.0" encoding="utf-8"?>\n<d:error xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">\n' +
+    '  <s:exception>Sabre\\DAV\\Exception\\NotFound</s:exception>\n' +
+    '  <s:message>Calendar not found</s:message>\n</d:error>',
+};
+
+/**
+ * A Baikal that answers one refusal, configured the way the deployment that met it was: a URL with
+ * Baikal's /dav.php prefix, and a calendar path written with a trailing slash.
+ */
+function refusing(status: number, password = PASSWORD, body = REFUSAL_BODIES[status] ?? ''): BaikalProviderOptions {
+  return {
+    url: 'https://dav.ranio.xyz/dav.php',
+    username: REFUSAL_USER,
+    password,
+    calendarPath: 'calendars/aurora/default/',
+    clinicTimezone: 'Asia/Manila',
+    now: () => NOW,
+    transport: async () => ({ status, etag: null, body }),
+  };
+}
+
+/** The error a call was refused with: a refusal that does not throw is the failure this exists for. */
+async function refusalOf(run: () => Promise<unknown>): Promise<Error> {
+  return await run().then(
+    () => assert.fail('the call should have been refused'),
+    (reason: Error) => reason,
+  );
+}
+
+/**
+ * The two things no refusal may ever contain: the password, or the Authorization header that carries
+ * it and the username together.
+ */
+function assertNoCredential(message: string, password: string): void {
+  assert.ok(!message.includes(password), 'a refusal must never carry the password');
+  assert.ok(
+    !message.includes(Buffer.from(`${REFUSAL_USER}:${password}`).toString('base64')),
+    'a refusal must never carry the encoded credential either',
+  );
+  assert.doesNotMatch(message, /Basic\s/, 'a refusal must never carry the Authorization header');
+}
+
+// The evidence comes first and is never dropped: status, method, resource, Sabre's own body.
+function assertEvidence(message: string, status: number, path: string, exception: string): void {
+  assert.ok(
+    message.startsWith(`Baikal answered ${status} to PUT ${path}: `),
+    `the refusal must still open with the status, the method and the path: ${message}`,
+  );
+  assert.ok(message.includes(exception), `the refusal must still carry Sabre's body: ${message}`);
+}
+
+test('a 401 says the credentials were rejected, and how long the password the app holds is', async () => {
+  const error = await refusalOf(() => baikalCalendarProvider(refusing(401)).create(APPOINTMENT));
+
+  assertEvidence(error.message, 401, REFUSAL_PATH, 'Sabre\\DAV\\Exception\\NotAuthenticated');
+
+  // The actionable half: what the server rejected, what the app sent, and where to look. The length
+  // is the one diagnostic number available — it is what an operator compares against the password
+  // they think they set, and it is not a disclosure.
+  assert.match(error.message, /Baikal refused the credentials \(401\) for user "aurora-writer"/);
+  assert.match(error.message, new RegExp(`with a ${PASSWORD.length}-character password`));
+  assert.match(error.message, /the value the app holds is not the one that works/);
+  assert.match(error.message, /BAIKAL_USERNAME and BAIKAL_PASSWORD/);
+  assert.match(error.message, /unexpanded \$/);
+  assert.match(error.message, /truncated at #/);
+  assertNoCredential(error.message, PASSWORD);
+});
+
+test('a 403 says the account is authenticated but not allowed to write in that collection', async () => {
+  const error = await refusalOf(() => baikalCalendarProvider(refusing(403)).create(APPOINTMENT));
+
+  assertEvidence(error.message, 403, REFUSAL_PATH, 'Sabre\\DAV\\Exception\\Forbidden');
+
+  // A 403 is a permission problem, and saying so is what stops an operator from re-pasting a
+  // password that the server has already accepted.
+  assert.match(error.message, /permission problem rather than a wrong password/);
+  assert.match(error.message, /the account "aurora-writer" is not allowed to write in the collection/);
+  assert.match(error.message, /collection "calendars\/aurora\/default\/"/);
+  assert.match(error.message, /write access/);
+  assertNoCredential(error.message, PASSWORD);
+});
+
+test('a 404 names BAIKAL_CALENDAR_PATH and the shape that path must have', async () => {
+  const error = await refusalOf(() => baikalCalendarProvider(refusing(404)).create(APPOINTMENT));
+
+  assertEvidence(error.message, 404, REFUSAL_PATH, 'Sabre\\DAV\\Exception\\NotFound');
+
+  // The configured value is named as it is held, so a trailing slash, a quote or a space is visible
+  // next to the shape it has to match.
+  assert.match(error.message, /No collection exists at BAIKAL_CALENDAR_PATH "calendars\/aurora\/default\/"/);
+  assert.match(error.message, /calendars\/<username>\/<calendar>/);
+  assert.match(error.message, /BAIKAL_URL/);
+  assert.match(error.message, /A 404 on a write means the collection is missing, not the object/);
+  assertNoCredential(error.message, PASSWORD);
+});
+
+test('a probe refusal explains itself exactly as an appointment refusal does', async () => {
+  // The probe is how an operator actually meets a broken configuration, so every refusal it can hit
+  // has to carry the same advice the appointment path does — a probe that said less would prove less.
+  const clauses: Readonly<Record<number, RegExp>> = {
+    401: /for user "aurora-writer" with a \d+-character password/,
+    403: /not allowed to write in the collection "calendars\/aurora\/default\/"/,
+    404: /No collection exists at BAIKAL_CALENDAR_PATH "calendars\/aurora\/default\/"/,
+  };
+
+  for (const [status, clause] of Object.entries(clauses)) {
+    const code = Number(status);
+    const writer = baikalProbeWriter(refusing(code));
+    const error = await refusalOf(() => writer.write(7, PROBE_ICS));
+
+    assertEvidence(error.message, code, PROBE_PATH, 'Sabre\\DAV\\Exception\\');
+    assert.match(error.message, clause, `a ${code} probe refusal must say what to fix`);
+    assertNoCredential(error.message, PASSWORD);
+  }
+});
+
+test('a distinctive password never reaches a refusal, on either path that builds one', async () => {
+  // The shape of the password the deployed instance was given: a $ a shell expands, a # that
+  // truncates the value in many .env readers. Distinctive enough that any fragment of it appearing in
+  // a message would be unmistakable — and nothing but its length may appear.
+  const distinctive = 'Hoxj8oVB$goNz*#2DdCGbr';
+  assert.equal(distinctive.length, 22);
+
+  const messages = [
+    (await refusalOf(() => baikalCalendarProvider(refusing(401, distinctive)).create(APPOINTMENT))).message,
+    (await refusalOf(() => baikalProbeWriter(refusing(401, distinctive)).write(7, PROBE_ICS))).message,
+  ];
+
+  for (const message of messages) {
+    assert.match(message, /with a 22-character password/, 'the length has to be the one the app holds');
+    assertNoCredential(message, distinctive);
+    // Not the whole value and not any five-character window of it.
+    for (let at = 0; at + 5 <= distinctive.length; at += 1) {
+      const fragment = distinctive.slice(at, at + 5);
+      assert.ok(!message.includes(fragment), `the refusal leaked ${JSON.stringify(fragment)}`);
+    }
+  }
+});
+
+test('a status nothing can advise on keeps exactly the message it always had', async () => {
+  const error = await refusalOf(() => baikalCalendarProvider(refusing(503, PASSWORD, 'Service Unavailable')).create(APPOINTMENT));
+
+  // No advice is appended where there is none to give: the evidence is the whole message.
+  assert.equal(error.message, `Baikal answered 503 to PUT ${REFUSAL_PATH}: Service Unavailable`);
 });
 
 test('a write that reports no usable ETag re-reads the object and records a real identity', async () => {
