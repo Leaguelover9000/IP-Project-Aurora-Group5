@@ -146,6 +146,7 @@ sequenceDiagram
     S->>DB: read the row — no row means this provider was never asked
     alt the appointment is no longer going ahead
         S->>DB: settle deleted — nothing is written when no row existed
+        Note over S,DB: an object created before it stopped going ahead is removed first:<br/>deleted only when the removal succeeds, failed with its reason otherwise
     else
         S->>DB: state = pending
         S->>P: create

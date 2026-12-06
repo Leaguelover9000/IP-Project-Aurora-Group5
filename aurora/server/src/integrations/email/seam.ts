@@ -61,7 +61,16 @@ function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Resolves true when the work settles inside the bound, false when the bound is reached first. */
+/**
+ * Resolves true when the work settles inside the bound, false when the bound is reached first.
+ *
+ * Both of the work's settlements are observed even when the bound answers first: `Promise.race`
+ * subscribes to the promise it is given, so a rejection that arrives after the budget is consumed here
+ * and cannot reach the process as an unhandled rejection. A rejection that arrives *inside* the budget
+ * still surfaces from this function, so the caller's catch reports it. Do not "simplify" the `.then`
+ * into `work.then(() => true, () => true)`: that would swallow the in-budget failure and lose the
+ * diagnostic that catch exists to write.
+ */
 async function settlesWithin(work: Promise<void>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const bound = new Promise<boolean>((resolve) => {
@@ -91,15 +100,22 @@ export function useEmailTransport(transport: EmailTransport | null): void {
   activeTransport = transport;
 }
 
+/** One recipient of one call: the account the attempt is charged to, and the address it is sent to. */
+interface DeliveryTarget {
+  readonly userId: number;
+  readonly recipient: string;
+}
+
 /** The addresses of these users, in a stable order. A user that no longer exists is simply absent. */
-async function recipientEmails(ids: readonly number[]): Promise<{ user_id: number; email: string }[]> {
+async function recipientEmails(ids: readonly number[]): Promise<DeliveryTarget[]> {
   const unique = [...new Set(ids)].filter(Boolean);
   if (unique.length === 0) return [];
-  return db
+  const rows = await db
     .select({ user_id: users.user_id, email: users.email })
     .from(users)
     .where(inArray(users.user_id, unique))
     .orderBy(asc(users.user_id));
+  return rows.map((row) => ({ userId: row.user_id, recipient: row.email }));
 }
 
 /**
@@ -132,29 +148,41 @@ async function attemptDelivery(
   );
 }
 
-/**
- * Hands one message per recipient to the provider and records one Delivery per attempt. Never throws:
- * whatever goes wrong is logged, and the caller's operation has already committed.
- */
-export async function deliver(request: EmailDeliveryRequest): Promise<void> {
-  const transport = activeTransport;
-  if (!transport) return; // Integration disabled: no attempt, so no Delivery record
+/** One call the seam makes: what it states, to whom, and what the log lines call it. */
+interface EmailWork {
+  readonly kind: EmailableKind;
+  readonly facts: EmailFacts;
+  /**
+   * The recipients to address, read inside the budget so nothing one call does outlives the bound.
+   * An empty answer means nothing is owed and nothing is attempted.
+   */
+  readonly recipients: () => Promise<readonly DeliveryTarget[]>;
+  /** How the warn and error lines name this call: "the delivery", "the retry". */
+  readonly what: string;
+}
 
+/**
+ * The one shape every call to the seam has, so a third caller cannot copy it again: build the body,
+ * hand one message per recipient to the transport inside one budget, say so when the budget outlasted
+ * them, and never throw — whatever goes wrong is logged, and the caller's operation has already
+ * committed.
+ */
+async function attemptAll(transport: EmailTransport, work: EmailWork): Promise<void> {
   try {
-    const body = buildEmail(request.kind, request.facts);
+    const body = buildEmail(work.kind, work.facts);
     // Every attempt of this call, inside one budget: the caller waits for the budget at most, whatever
     // the provider does. An attempt the budget outlasts is not lost — its Delivery row is already
     // written, and the transport's own bound ends it.
     const finished = await settlesWithin(
       (async () => {
-        for (const person of await recipientEmails(request.recipientIds)) {
+        for (const person of await work.recipients()) {
           await attemptDelivery(
             transport,
             {
-              appointmentId: request.facts.appointmentId,
-              kind: request.kind,
-              userId: person.user_id,
-              recipient: person.email,
+              appointmentId: work.facts.appointmentId,
+              kind: work.kind,
+              userId: person.userId,
+              recipient: person.recipient,
             },
             body,
           );
@@ -164,15 +192,30 @@ export async function deliver(request: EmailDeliveryRequest): Promise<void> {
     );
     if (!finished) {
       console.warn(
-        `Email (${transport.name}): no answer within ${EMAIL_WORK_BUDGET_MS}ms; ` +
+        `Email (${transport.name}): ${work.what} did not answer within ${EMAIL_WORK_BUDGET_MS}ms; ` +
           'the attempt is recorded and nothing waits for it.',
       );
     }
   } catch (error) {
     // The database refused to record the attempt, or a body could not be built. Nothing to do but say
     // so: the booking or cancellation this hung off has already been committed.
-    console.error(`Email (${transport.name}): could not record the delivery:`, error);
+    console.error(`Email (${transport.name}): could not record ${work.what}:`, error);
   }
+}
+
+/**
+ * Hands one message per recipient to the provider and records one Delivery per attempt. Never throws:
+ * whatever goes wrong is logged, and the caller's operation has already committed.
+ */
+export async function deliver(request: EmailDeliveryRequest): Promise<void> {
+  const transport = activeTransport;
+  if (!transport) return; // Integration disabled: no attempt, so no Delivery record
+  await attemptAll(transport, {
+    kind: request.kind,
+    facts: request.facts,
+    what: 'the delivery',
+    recipients: () => recipientEmails(request.recipientIds),
+  });
 }
 
 /**
@@ -195,40 +238,14 @@ export async function deliver(request: EmailDeliveryRequest): Promise<void> {
 export async function retryFailedConfirmation(facts: EmailFacts): Promise<void> {
   const transport = activeTransport;
   if (!transport) return;
-
-  try {
-    const failed = await failedDeliveries(facts.appointmentId, 'booking-confirmation');
+  await attemptAll(transport, {
+    kind: 'booking-confirmation',
+    facts,
+    what: 'the retry',
     // Nothing failed (already delivered) or nothing was ever attempted (the Integration was off):
-    // both mean no confirmation is owed, and a blanket resend is exactly what this must not do.
-    if (failed.length === 0) return;
-
-    const body = buildEmail('booking-confirmation', facts);
-    const finished = await settlesWithin(
-      (async () => {
-        for (const person of failed) {
-          await attemptDelivery(
-            transport,
-            {
-              appointmentId: facts.appointmentId,
-              kind: 'booking-confirmation',
-              userId: person.userId,
-              recipient: person.recipient,
-            },
-            body,
-          );
-        }
-      })(),
-      EMAIL_WORK_BUDGET_MS,
-    );
-    if (!finished) {
-      console.warn(
-        `Email (${transport.name}): the retry did not answer within ${EMAIL_WORK_BUDGET_MS}ms; ` +
-          'the attempt is recorded and nothing waits for it.',
-      );
-    }
-  } catch (error) {
-    console.error(`Email (${transport.name}): could not record the retried delivery:`, error);
-  }
+    // both mean no confirmation is owed, and no recipients is the opposite of a blanket resend.
+    recipients: () => failedDeliveries(facts.appointmentId, 'booking-confirmation'),
+  });
 }
 
 /** The process-wide email Integration. */

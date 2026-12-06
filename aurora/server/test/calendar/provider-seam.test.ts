@@ -53,6 +53,14 @@ async function stateWhileCalled(appointmentId: number, provider: string) {
   return rows[0]?.state ?? 'no row';
 }
 
+/** The clinic statuses itself, for a test that needs an appointment to stop going ahead. */
+async function forceStatus(appointmentId: number, status: string) {
+  await api.query(`UPDATE appointments SET status = $2::appointment_status WHERE appointment_id = $1`, [
+    appointmentId,
+    status,
+  ]);
+}
+
 test('booking records a created Provider State with the external identity the provider returned', async () => {
   const appointmentId = await seedAppointment(api, clinic);
   const seen: string[] = [];
@@ -251,5 +259,75 @@ test('one provider failing leaves the next provider unaffected', async () => {
   assert.deepEqual(await providersRows(appointmentId), [
     { provider: 'baikal', state: 'created', external_identity: 'caldav-1.ics', last_error: null },
     { provider: 'broken', state: 'failed', external_identity: null, last_error: 'connection refused' },
+  ]);
+});
+
+// --- `deleted` means the object is gone, never "the command stopped being due" --------------------
+//
+// A create re-issued for an appointment that has since stopped going ahead is not wanted any more. If
+// this calendar never got an object, settling the row to `deleted` is exactly true. If it *did* get
+// one, saying so while the event is still there would be a lie — and since `deleted` is never left,
+// nothing would ever remove it again.
+
+test('an appointment that stopped going ahead after a create has its event removed', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-9' });
+  const seam = createCalendarSeam([google]);
+
+  await seam.booked(facts(appointmentId));
+  await forceStatus(appointmentId, 'Cancelled');
+  await seam.booked(facts(appointmentId)); // the next touch: the create is not due any more
+
+  // The event the first command really created was removed, and only then was the row settled.
+  assert.deepEqual(google.calls.slice(1), [{ command: 'remove', identity: 'google-event-9' }]);
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'deleted', external_identity: 'google-event-9', last_error: null },
+  ]);
+});
+
+test('a removal that fails there is recorded failed with its reason, so the row stays due', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-9' });
+  const seam = createCalendarSeam([google]);
+
+  await seam.booked(facts(appointmentId));
+  await forceStatus(appointmentId, 'Cancelled');
+
+  google.failures.remove = 'Google Calendar said 503';
+  await assert.doesNotReject(seam.booked(facts(appointmentId)));
+
+  // Not `deleted`: the object is still out there, and the recorded identity keeps the removal due.
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'failed', external_identity: 'google-event-9', last_error: 'Google Calendar said 503' },
+  ]);
+
+  // The next removal re-issues it — the row is due, not falsely settled.
+  google.failures.remove = null;
+  await seam.completed(appointmentId);
+
+  assert.deepEqual(google.calls.slice(1), [
+    { command: 'remove', identity: 'google-event-9' },
+    { command: 'remove', identity: 'google-event-9' },
+  ]);
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'deleted', external_identity: 'google-event-9', last_error: null },
+  ]);
+});
+
+test('an appointment that stopped going ahead before anything was created settles deleted, no call', async () => {
+  const appointmentId = await seedAppointment(api, clinic);
+  const google = fakeProvider('google', { identity: 'google-event-9' });
+  google.failures.create = 'Google Calendar said 503';
+  const seam = createCalendarSeam([google]);
+
+  await seam.booked(facts(appointmentId)); // nothing was created, and nothing was recorded
+  await forceStatus(appointmentId, 'Cancelled');
+  google.failures.create = null;
+  await seam.booked(facts(appointmentId));
+
+  // There is no identity, so there is nothing to remove: `deleted` is true as written.
+  assert.deepEqual(google.calls, [{ command: 'create', appointment: facts(appointmentId) }]);
+  assert.deepEqual(await providersRows(appointmentId), [
+    { provider: 'google', state: 'deleted', external_identity: null, last_error: null },
   ]);
 });

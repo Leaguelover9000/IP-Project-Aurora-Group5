@@ -7,13 +7,14 @@
 // Delivery is one attempt to hand one message to one recipient by email.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import pg from 'pg';
 import { useTestApi } from '../harness.ts';
 import { fakeEmailTransport } from '../support/fake-email.ts';
 import { fakeProvider } from '../support/fake-provider.ts';
 import { bearer, seedAppointment, seedClinic, SLOT_DATE, type Clinic } from '../support/clinic.ts';
 
 const api = await useTestApi();
-const { useEmailTransport, configuredTransport, EMAIL_WORK_BUDGET_MS } = await import(
+const { useEmailTransport, configuredTransport, deliver, EMAIL_WORK_BUDGET_MS } = await import(
   '../../src/integrations/email/seam.ts'
 );
 const { useCalendarProviders, EXTERNAL_WORK_BUDGET_MS, PROVIDER_ATTEMPT_TIMEOUT_MS } = await import(
@@ -566,4 +567,107 @@ test('the booking awaits the slower half of its external work, not the sum of bo
     [['booking-confirmation', await emailOf(clinic.patient.user_id)]],
   );
   assert.notEqual(emailRows[0].outcome, 'sent', 'the mail endpoint never answered, so nothing was sent');
+});
+
+// --- the two settlements of the budget helper ----------------------------------------------------
+//
+// The budget lets the caller go on without the work, but the work itself keeps running. Two things
+// have to hold whatever the timing: a failure that arrives *after* the budget is still observed, so it
+// can never reach the process as an unhandled rejection (an email problem must never take the clinic's
+// process down), and a failure that arrives *inside* the budget still reaches the caller's catch,
+// where it is logged rather than swallowed. Both are pinned here, so a later "simplification" of the
+// helper cannot trade one of them for the other.
+
+/** Pacing for the two database sessions below. It is the test's wait, never the seam's. */
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+test('work that fails after the budget has expired is observed, not left as an unhandled rejection', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
+  const appointmentId = await seedAppointment(api, clinic);
+
+  const unhandled: unknown[] = [];
+  const observe = (reason: unknown) => void unhandled.push(reason);
+  process.on('unhandledRejection', observe);
+
+  // A second session holds the users table, so the seam's recipient lookup is still waiting when its
+  // budget runs out: the bound wins, and the work goes on unwatched — which is the state this test is
+  // about. Only then is the write it will reach made to fail.
+  const holder = new pg.Client({ connectionString: process.env.DATABASE_URL });
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('LOCK TABLE users IN ACCESS EXCLUSIVE MODE');
+
+    const delivered = deliver({
+      kind: 'booking-confirmation',
+      facts: {
+        appointmentId,
+        doctorName: 'Dr. Dela Cruz',
+        serviceName: 'Teeth Cleaning',
+        date: SLOT_DATE,
+        startTime: '09:00:00',
+      },
+      recipientIds: [clinic.patient.user_id],
+    });
+
+    await pause(EMAIL_WORK_BUDGET_MS + 300); // the budget is spent: the seam has stopped waiting
+
+    // The lookup completes now, and the Delivery row it opens cannot be written: the work rejects
+    // after the budget has already answered.
+    await api.query('ALTER TABLE deliveries RENAME TO deliveries_after_the_budget');
+    await holder.query('ROLLBACK');
+    await delivered;
+    await pause(300); // long enough for an unobserved rejection to be reported
+  } finally {
+    process.off('unhandledRejection', observe);
+    await api.query('ALTER TABLE IF EXISTS deliveries_after_the_budget RENAME TO deliveries');
+    await holder.end();
+  }
+
+  assert.deepEqual(
+    unhandled,
+    [],
+    `the work rejected after the budget and nobody observed it: ${unhandled.map(String).join('; ')}`,
+  );
+  assert.deepEqual(transport.sent, [], 'the transport was never reached: the recipient lookup never finished in time');
+});
+
+test('a failure inside the budget is logged by the caller, not swallowed', async () => {
+  const clinic = await seedClinic(api);
+  const transport = fakeEmailTransport();
+  useEmailTransport(transport);
+  const appointmentId = await seedAppointment(api, clinic);
+
+  const logged: unknown[][] = [];
+  const report = console.error;
+  console.error = (...args: unknown[]) => void logged.push(args);
+  try {
+    // The Delivery row cannot be written at all, so the work fails well inside the budget. The seam
+    // owns no error handling of its own here: the failure has to reach the caller's catch, which
+    // records it, and the booking that is already committed must not see a throw.
+    await api.query('ALTER TABLE deliveries RENAME TO deliveries_inside_the_budget');
+    await assert.doesNotReject(
+      deliver({
+        kind: 'booking-confirmation',
+        facts: {
+          appointmentId,
+          doctorName: 'Dr. Dela Cruz',
+          serviceName: 'Teeth Cleaning',
+          date: SLOT_DATE,
+          startTime: '09:00:00',
+        },
+        recipientIds: [clinic.patient.user_id],
+      }),
+    );
+  } finally {
+    console.error = report;
+    await api.query('ALTER TABLE IF EXISTS deliveries_inside_the_budget RENAME TO deliveries');
+  }
+
+  assert.equal(logged.length, 1, `the failure was reported once, not swallowed: ${JSON.stringify(logged)}`);
+  assert.match(String(logged[0][0]), /could not record the delivery/, 'the log names what could not be done');
+  assert.match(String(logged[0][1]), /deliveries/, 'the log carries the failure itself');
+  assert.deepEqual(transport.sent, [], 'the message was never handed over: the attempt could not be recorded');
 });
